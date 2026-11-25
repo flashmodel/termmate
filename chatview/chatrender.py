@@ -657,7 +657,7 @@ a.switch-subtle,
 }
 .chat-raw-top-inline a.switch-subtle,
 .chat-raw-top-inline .switch-subtle {
-    padding: 0 0.5em 0 1.3em;
+    padding: 0 0.5em 0 0.6em;
 }
 .chat-raw-bottom-inline a.switch-subtle,
 .chat-raw-bottom-inline .switch-subtle {
