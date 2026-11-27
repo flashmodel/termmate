@@ -5,7 +5,6 @@ from unittest.mock import MagicMock, patch
 
 sys.modules.setdefault("sublime", MagicMock())
 
-from chatview.chatpanel import TablePhantomManager
 from chatview.chatrender import (
     extract_diff_fold_ranges,
     PREVIEW_CARD_CSS,
@@ -14,7 +13,7 @@ from chatview.chatrender import (
     RESPONSE_CSS,
     RESPONSE_PHANTOM_KEY,
     ResponsePhantomManager,
-    resolve_markdown_preview_raw_mode,
+    TablePhantomManager,
 )
 from chatview.md_render import (
     MarkdownFormatter,

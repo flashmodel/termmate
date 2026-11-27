@@ -10,10 +10,12 @@ import sublime
 
 from .md_render import (
     FOLD_TERMINATOR,
+    MarkdownFormatter,
     preprocess_response_markdown,
     render_ordered_lists_as_html,
     strip_list_separators,
 )
+from .utils import open_markdown_link
 
 try:
     import mdpopups
@@ -24,8 +26,88 @@ except ImportError:
 
 LOG = logging.getLogger("TermMate")
 
+SETTINGS_FILE = "TermMate.sublime-settings"
+AGENT_SEPARATOR = "⋅⋅⋅"
+
+# Sublime view settings keys
+CHAT_LAST_Y = "chatview_last_y"
+CHAT_AUTOSCROLL = "chatview_autoscroll"
+
+# Sublime region / PhantomSet keys and prefixes
+# Quick popup attaches to arbitrary source views (keep main-compatible names)
 ANCHOR_KEY = "termmate_quick_popup_anchor"
 SLOT_PHANTOM_KEY = "termmate_quick_popup_slot"
+
+# ChatView table & response keys (aligned with chatview_* convention on main)
+TABLE_PHANTOM_KEY = "chatview_tables"
+TABLE_REGION_PREFIX = "chatview_table_"
+RESPONSE_PHANTOM_KEY = "chatview_responses"
+RESPONSE_REGION_PREFIX = "chatview_response_"
+RESPONSE_PERSISTENT_REGIONS_KEY = "chatview_response_regions"
+
+
+def get_view_content_width(view):
+    """Return usable column width for wrapping/rendering in view, or None."""
+    try:
+        wrap_width = view.settings().get("wrap_width", 0)
+        if (
+            isinstance(wrap_width, int)
+            and not isinstance(wrap_width, bool)
+            and wrap_width > 0
+        ):
+            return max(20, wrap_width - 4)
+
+        viewport_width, _ = view.viewport_extent()
+        character_width = view.em_width()
+        if viewport_width > 0 and character_width > 0:
+            return max(20, int(viewport_width / character_width) - 4)
+    except Exception:
+        pass
+    return None
+
+
+def reset_autoscroll(view):
+    """Re-enable bottom auto-scroll and clear tracked viewport position."""
+    settings = view.settings()
+    settings.set(CHAT_AUTOSCROLL, True)
+    settings.erase(CHAT_LAST_Y)
+
+
+def update_autoscroll(view, follow):
+    """Scroll to bottom when following, and record viewport y for direction sensing."""
+    if follow:
+        view.show(view.size())
+        sublime.set_timeout(
+            lambda: view.settings().set(
+                CHAT_LAST_Y, view.viewport_position()[1]
+            ),
+            0,
+        )
+    else:
+        _, y = view.viewport_position()
+        view.settings().set(CHAT_LAST_Y, y)
+
+
+def should_autoscroll(view):
+    """Return True when streaming or finalized output should follow the bottom."""
+    _, y = view.viewport_position()
+    settings = view.settings()
+    last_y = settings.get(CHAT_LAST_Y)
+    autoscroll = settings.get(CHAT_AUTOSCROLL, True)
+
+    # 1. Upward motion detection: user actively scrolling up disengages follow.
+    # A small threshold (~3px) filters layout jitter.
+    scroll_up_threshold = 3.0
+    if last_y is not None and (y < last_y - scroll_up_threshold):
+        settings.set(CHAT_AUTOSCROLL, False)
+        return False
+
+    # 2. If detached, re-engage only when user scrolls back to the bottom.
+    if not autoscroll and view.visible_region().end() >= view.size():
+        settings.set(CHAT_AUTOSCROLL, True)
+        return True
+
+    return autoscroll
 
 
 def extract_diff_fold_ranges(text, limit, preview_lines=0):
@@ -81,6 +163,109 @@ def extract_diff_fold_ranges(text, limit, preview_lines=0):
                 fold_start = offset + min(opening[1], line_indent)
         offset += len(line)
     return ranges
+
+
+class TablePhantomManager:
+    """Own folded Markdown table regions and their HTML phantoms."""
+
+    REGION_PREFIX = TABLE_REGION_PREFIX
+
+    def __init__(self, view):
+        self.view = view
+        self.phantom_set = sublime.PhantomSet(view, TABLE_PHANTOM_KEY)
+        self.entries = []
+        self._hidden = set()
+        self.next_id = 0
+
+    def add(self, region, table_html):
+        key = self.REGION_PREFIX + str(self.next_id)
+        self.next_id += 1
+        self.view.add_regions(
+            key,
+            [region],
+            flags=sublime.HIDDEN,
+        )
+        self.entries.append((key, table_html))
+        self.view.fold(region)
+        self._update()
+
+    def _update(self):
+        phantoms = []
+        active_entries = []
+        for key, table_html in self.entries:
+            regions = self.view.get_regions(key)
+            if not regions:
+                self._hidden.discard(key)
+                continue
+            region = regions[0]
+            active_entries.append((key, table_html))
+            if key in self._hidden:
+                continue
+            # Anchor at the fold's end boundary so the phantom itself is not
+            # swallowed by the folded region.
+            anchor = sublime.Region(region.end(), region.end())
+            phantoms.append(sublime.Phantom(
+                anchor,
+                table_html,
+                sublime.LAYOUT_BLOCK,
+            ))
+        self.entries = active_entries
+        self.phantom_set.update(phantoms)
+
+    def sync_response_region(self, resp_region, raw_mode):
+        """Show/re-fold or hide table phantoms enclosed in a response region."""
+        changed = False
+        for key, _ in self.entries:
+            regions = self.view.get_regions(key)
+            if not regions:
+                continue
+            reg = regions[0]
+            if reg.begin() >= resp_region.begin() and reg.end() <= resp_region.end():
+                if raw_mode:
+                    self.view.fold(reg)
+                    if key in self._hidden:
+                        self._hidden.discard(key)
+                        changed = True
+                elif key not in self._hidden:
+                    self._hidden.add(key)
+                    changed = True
+        if changed:
+            self._update()
+
+    def has_table_ending_at(self, point):
+        """Return True if an active visible HTML table ends at point."""
+        for key, _ in self.entries:
+            if key in self._hidden:
+                continue
+            regions = self.view.get_regions(key)
+            if regions and regions[0].end() == point:
+                return True
+        return False
+
+    def refresh(self):
+        """Redraw all table phantoms using their cached HTML."""
+        self._update()
+
+    def truncate(self, cut_point):
+        kept = []
+        for key, table_html in self.entries:
+            regions = self.view.get_regions(key)
+            if regions and regions[0].end() < cut_point:
+                kept.append((key, table_html))
+            else:
+                self._hidden.discard(key)
+                self.view.erase_regions(key)
+        self.entries = kept
+        self._update()
+
+    def clear(self):
+        for key, _ in self.entries:
+            for reg in self.view.get_regions(key):
+                self.view.unfold(reg)
+            self.view.erase_regions(key)
+        self.entries = []
+        self._hidden.clear()
+        self.phantom_set.update([])
 
 
 COMPACT_SLOT_HEIGHT = 72
@@ -572,18 +757,20 @@ class QuickOutputPopupManager:
 quick_popup_manager = QuickOutputPopupManager()
 
 
-RESPONSE_PHANTOM_KEY = "chatview_responses"
+RAW_TOP_TOGGLE_MIN_HEIGHT_PX = 400
+PREVIEW_FOLD_MARKER_EM = 3
 
-TOP_SWITCH_CSS = """
-.chat-raw-top-bar,
-.chat-switch-bar-top {
-    text-align: left;
+RAW_SWITCH_CSS = """
+.chat-raw-top-bar {
     margin: 0;
     padding: 2px 0 0 0;
     line-height: 1.45;
 }
-.chat-raw-top-bar a,
-.chat-switch-bar-top a,
+.chat-raw-top-inline,
+.chat-raw-bottom-inline,
+.chat-preview-top-inline {
+    line-height: 1;
+}
 a.chat-toggle-link {
     text-decoration: none;
 }
@@ -606,83 +793,33 @@ a.chat-toggle-link {
     background-color: color(var(--background) blend(var(--foreground) 76%));
     line-height: 1.35;
 }
-a.switch-target,
-.switch-target {
+a.switch-target {
     display: inline-block;
     padding: 1px 6px;
-    border-radius: 2px;
-    border: none;
     color: color(var(--foreground) alpha(0.60));
-    background-color: transparent;
-    text-decoration: none;
     line-height: 1.35;
 }
-"""
-
-BOTTOM_SWITCH_CSS = """
-.chat-raw-top-inline,
-.chat-raw-bottom-inline,
-.chat-preview-top-inline {
-    margin: 0;
-    padding: 0;
-    line-height: 1;
-}
-.chat-raw-top-inline a,
-.chat-raw-bottom-inline a,
-.chat-preview-top-inline a,
-a.chat-toggle-link {
-    text-decoration: none;
-}
-a.switch-subtle,
-.switch-subtle {
+a.switch-subtle {
     display: inline-block;
     margin: 0;
-    padding: 1px 10px 1px 0;
-    border: none;
-    border-radius: 2px;
+    padding: 0;
     font-size: 1.05em;
     font-family: var(--font-mono);
-    color: color(var(--foreground) alpha(0.30));
-    background-color: transparent;
-    text-decoration: none;
-    line-height: 1.25;
-}
-.chat-raw-top-inline a.switch-subtle,
-.chat-raw-top-inline .switch-subtle,
-.chat-raw-bottom-inline a.switch-subtle,
-.chat-raw-bottom-inline .switch-subtle,
-.chat-preview-top-inline a.switch-subtle,
-.chat-preview-top-inline .switch-subtle {
+    color: color(var(--cyanish) alpha(0.65));
     line-height: 1;
 }
-.chat-raw-top-inline a.switch-subtle,
-.chat-raw-top-inline .switch-subtle {
-    padding: 0 0.5em 0 0.6em;
-}
-.chat-raw-bottom-inline a.switch-subtle,
-.chat-raw-bottom-inline .switch-subtle {
+.chat-raw-bottom-inline a.switch-subtle {
     padding: 0 0.4em 0 0.8em;
-    color: color(var(--cyanish) alpha(0.65));
-}
-.chat-preview-top-inline a.switch-subtle,
-.chat-preview-top-inline .switch-subtle {
-    padding: 0 8px 0 0;
 }
 """
 
-SWITCH_CSS = TOP_SWITCH_CSS + BOTTOM_SWITCH_CSS
-
 RESPONSE_CSS = """
-.mdpopups,
 div.mdpopups {
     padding: 0;
     margin: 0;
     background-color: transparent;
 }
-div.termmate-response-preview,
-.mdpopups .termmate-response-preview,
-.mdpopups.termmate-response-preview,
-.termmate-response-preview {
+div.mdpopups .termmate-response-preview {
     display: block;
     border-top: none;
     border-bottom: 1px solid color(var(--foreground) alpha(0.10));
@@ -696,43 +833,28 @@ div.termmate-response-preview,
     font-size: 1rem;
 }
 div.mdpopups .termmate-response-preview a,
-div.mdpopups .termmate-response-preview a code,
-.termmate-response-preview a,
-.termmate-response-preview a code,
-a,
-a code {
+div.mdpopups .termmate-response-preview a code {
     color: var(--bluish);
     text-decoration: underline;
 }
-div.mdpopups .termmate-response-preview ul,
-div.mdpopups .termmate-response-preview ol,
-.termmate-response-preview ul,
-.termmate-response-preview ol {
+div.mdpopups .termmate-response-preview ul {
     padding-left: 1.2rem;
 }
-div.mdpopups .termmate-response-preview .chat-ol,
-.termmate-response-preview .chat-ol,
-.chat-ol {
+div.mdpopups .termmate-response-preview .chat-ol {
     display: block;
     margin: 0.6rem 0;
     padding-left: 1.2rem;
 }
-div.mdpopups .termmate-response-preview .chat-ol-num,
-.termmate-response-preview .chat-ol-num,
-.chat-ol-num {
+div.mdpopups .termmate-response-preview .chat-ol-num {
     display: inline-block;
     margin-left: -1.1rem;
 }
-div.mdpopups .termmate-response-preview .chat-li,
-.termmate-response-preview .chat-li,
-.chat-li {
+div.mdpopups .termmate-response-preview .chat-li {
     display: block;
     margin: 0.25rem 0;
     line-height: 1.35;
 }
-div.mdpopups .termmate-response-preview .chat-li p,
-.termmate-response-preview .chat-li p,
-.chat-li p {
+div.mdpopups .termmate-response-preview .chat-li p {
     margin: 0.3rem 0;
 }
 div.mdpopups .termmate-response-preview code {
@@ -762,49 +884,35 @@ div.mdpopups .termmate-response-preview pre code {
 div.mdpopups .termmate-response-preview pre code {
     font-size: 1em;
 }
-.termmate-response-preview .chat-tool-group,
-.chat-tool-group {
+div.mdpopups .termmate-response-preview .chat-tool-group,
+div.mdpopups .termmate-response-preview .chat-tool-sep {
     display: block;
+}
+div.mdpopups .termmate-response-preview .chat-tool-group,
+div.mdpopups .termmate-response-preview .chat-tool-sep,
+div.mdpopups .termmate-response-preview .chat-tool-line {
     margin: 0;
     padding: 0;
 }
-.termmate-response-preview .chat-tool-sep,
-.chat-tool-sep {
-    display: block;
-    margin: 0;
-    padding: 0;
+div.mdpopups .termmate-response-preview .chat-tool-sep {
     font-size: 1rem;
     line-height: 1;
 }
-div.mdpopups .termmate-response-preview .chat-tool-line,
-.termmate-response-preview .chat-tool-line,
-.chat-tool-line {
-    margin: 0;
-    padding: 0;
+div.mdpopups .termmate-response-preview .chat-tool-line {
     font-family: var(--font-mono);
     font-size: 1rem;
     line-height: 1.35;
     color: color(var(--foreground) alpha(0.75));
 }
-.termmate-response-preview .chat-tool-bullet,
-.chat-tool-line .chat-tool-bullet,
-.chat-tool-bullet,
-.termmate-response-preview .chat-tool-name,
-.chat-tool-line .chat-tool-name,
-.chat-tool-name {
+div.mdpopups .termmate-response-preview .chat-tool-bullet,
+div.mdpopups .termmate-response-preview .chat-tool-name {
     {{ 'entity.name.function.chatview' | css('color') }}
     {{ 'entity.name.function.chatview' | css('font-weight') }}
 }
-.termmate-response-preview .chat-tool-bullet,
-.chat-tool-line .chat-tool-bullet,
-.chat-tool-bullet {
+div.mdpopups .termmate-response-preview .chat-tool-bullet {
     padding-right: 2px;
 }
-div.mdpopups .termmate-response-preview a.chat-tool-link,
-.termmate-response-preview a.chat-tool-link,
-.chat-tool-line a.chat-tool-link,
-a.chat-tool-link,
-.chat-tool-link {
+div.mdpopups .termmate-response-preview a.chat-tool-link {
     color: color(var(--bluish) alpha(0.85));
     text-decoration: none;
 }
@@ -812,49 +920,34 @@ a.chat-tool-link,
 
 PREVIEW_SWITCH_CSS = """
 div.mdpopups .termmate-response-card,
-div.termmate-response-card,
-.termmate-response-card {
-    display: block;
-    padding: 0;
-    margin: 0;
-    border: none;
-    background-color: transparent;
-}
 div.mdpopups .termmate-response-top-spacer,
-div.termmate-response-top-spacer,
-.termmate-response-top-spacer {
+div.mdpopups .termmate-response-switch-bar {
     display: block;
-    padding: 0.65rem 0 0 0;
     margin: 0;
     border: none;
     background-color: transparent;
 }
-div.mdpopups .termmate-response-switch-bar,
-div.termmate-response-switch-bar,
-.termmate-response-switch-bar {
-    display: block;
+div.mdpopups .termmate-response-card {
+    padding: 0;
+}
+div.mdpopups .termmate-response-top-spacer {
+    padding: 0.65rem 0 0 0;
+}
+div.mdpopups .termmate-response-switch-bar {
     padding: 2px 0 6px 0;
-    margin: 0;
-    border: none;
-    background-color: transparent;
     font-size: 1rem;
     line-height: 1.45rem;
 }
-.termmate-response-switch-bar .chat-switch-bar-top,
-.chat-switch-bar-top {
+div.mdpopups .chat-switch-bar-top {
     text-align: left;
     margin: 0;
     padding: 2px 0 4px 0;
     line-height: 1.45rem;
 }
-.termmate-response-switch-bar a,
-.chat-switch-bar-top a,
-a.chat-toggle-link {
+div.mdpopups a.chat-toggle-link {
     text-decoration: none;
 }
-div.mdpopups .switch-pill,
-.termmate-response-switch-bar .switch-pill,
-.switch-pill {
+div.mdpopups .switch-pill {
     display: inline-block;
     border: 1px solid color(var(--foreground) alpha(0.32));
     background-color: color(var(--background) blend(var(--foreground) 90%));
@@ -864,9 +957,7 @@ div.mdpopups .switch-pill,
     font-family: var(--font-mono);
     line-height: 1.05rem;
 }
-div.mdpopups .switch-active,
-.termmate-response-switch-bar .switch-active,
-.switch-active {
+div.mdpopups .switch-active {
     display: inline-block;
     padding: 1px 6px;
     border-radius: 2px;
@@ -876,53 +967,25 @@ div.mdpopups .switch-active,
     background-color: color(var(--background) blend(var(--foreground) 76%));
     line-height: 0.9rem;
 }
-div.mdpopups a.switch-target,
-.termmate-response-switch-bar a.switch-target,
-a.switch-target,
-.switch-target {
+div.mdpopups a.switch-target {
     display: inline-block;
     padding: 1px 6px;
-    border-radius: 2px;
-    border: none;
     font-size: 0.72rem;
     color: color(var(--foreground) alpha(0.60));
     background-color: transparent;
-    text-decoration: none;
     line-height: 0.9rem;
 }
-div.mdpopups a.switch-subtle,
-.termmate-response-switch-bar a.switch-subtle,
-a.switch-subtle,
-.switch-subtle {
-    display: inline-block;
-    margin: 0;
-    padding: 1px 10px 1px 0;
-    border: none;
-    border-radius: 2px;
-    font-size: 1.05rem;
-    font-family: var(--font-mono);
-    color: color(var(--foreground) alpha(0.30));
-    background-color: transparent;
-    text-decoration: none;
-    line-height: 1.25rem;
-}
-div.mdpopups .termmate-response-preview .chat-card-footer,
-.termmate-response-preview .chat-card-footer,
-.chat-card-footer {
+div.mdpopups .termmate-response-preview .chat-card-footer {
     display: block;
     text-align: left;
     margin: 0;
     padding: 0;
     line-height: 1.0rem;
 }
-div.mdpopups .termmate-response-preview .chat-card-footer a.switch-subtle,
-.termmate-response-preview .chat-card-footer a.switch-subtle,
-.chat-card-footer a.switch-subtle {
+div.mdpopups .termmate-response-preview .chat-card-footer a.switch-subtle {
     display: inline-block;
     margin: 0;
     padding: 0 10px 0 0;
-    border: none;
-    border-radius: 2px;
     font-size: 1.05rem;
     font-family: var(--font-mono);
     color: color(var(--cyanish) alpha(0.65));
@@ -932,7 +995,7 @@ div.mdpopups .termmate-response-preview .chat-card-footer a.switch-subtle,
 }
 """
 
-PREVIEW_CARD_CSS = PREVIEW_SWITCH_CSS + RESPONSE_CSS
+PREVIEW_CARD_CSS = RESPONSE_CSS + PREVIEW_SWITCH_CSS
 
 
 def _render_switch_html(key, is_raw=True, is_top=True, show_toolbar=False):
@@ -964,17 +1027,27 @@ def _render_switch_html(key, is_raw=True, is_top=True, show_toolbar=False):
     return f'<span class="switch-pill">{left}{right}</span>'
 
 
-def _inline_phantom_html(body_id, span_cls, switch_html, css):
+def _inline_phantom_html(
+    body_id, span_cls, switch_html, css, right_spacer_px=0
+):
     """Wrap a switch link for native minihtml LAYOUT_INLINE phantom rendering."""
+    spacer_html = (
+        f'<span style="display:inline-block;width:{int(right_spacer_px)}px;">'
+        "</span>"
+        if right_spacer_px > 0
+        else ""
+    )
     return (
         f'<body id="{body_id}" style="margin:0;padding:0;">'
         f"<style>{css}</style>"
-        f'<span class="{span_cls}">{switch_html}</span>'
+        f'<span class="{span_cls}">{spacer_html}{switch_html}</span>'
         "</body>"
     )
 
 
-def _raw_toggle_html(key, is_top=True, show_toolbar=False, inline=None):
+def _raw_toggle_html(
+    key, is_top=True, show_toolbar=False, right_spacer_px=0
+):
     """Build native minihtml toggle bar for raw mode using position-specific CSS."""
     switch_html = _render_switch_html(
         key, is_raw=True, is_top=is_top, show_toolbar=show_toolbar
@@ -984,30 +1057,28 @@ def _raw_toggle_html(key, is_top=True, show_toolbar=False, inline=None):
             "chatview-raw-toggle-bottom",
             "chat-raw-bottom-inline",
             switch_html,
-            BOTTOM_SWITCH_CSS,
+            RAW_SWITCH_CSS,
         )
-    is_inline = (not show_toolbar) if inline is None else bool(inline)
-    if is_inline:
-        inline_css = SWITCH_CSS if show_toolbar else BOTTOM_SWITCH_CSS
+    if not show_toolbar:
         return _inline_phantom_html(
             "chatview-raw-toggle-top",
             "chat-raw-top-inline",
             switch_html,
-            inline_css,
+            RAW_SWITCH_CSS,
+            right_spacer_px=right_spacer_px,
         )
-    top_css = TOP_SWITCH_CSS if show_toolbar else SWITCH_CSS
     return (
         '<body id="chatview-raw-toggle-top" style="margin:0;padding:2px 0 6px 0;">'
-        f"<style>{top_css}</style>"
+        f"<style>{RAW_SWITCH_CSS}</style>"
         f'<div class="chat-raw-top-bar">{switch_html}</div>'
         "</body>"
     )
 
 
-def _preview_toggle_html(key, show_toolbar=False):
-    """Build a top switch bar fragment for a combined preview card phantom."""
+def _preview_toggle_html(key):
+    """Build a top switch toolbar fragment for a combined preview card phantom."""
     pill_html = _render_switch_html(
-        key, is_raw=False, is_top=True, show_toolbar=show_toolbar
+        key, is_raw=False, is_top=True, show_toolbar=True
     )
     return (
         '<div class="termmate-response-switch-bar">'
@@ -1024,7 +1095,7 @@ def _preview_footer_html(key):
     return f'<div class="chat-card-footer">{switch_html}</div>'
 
 
-def _preview_top_inline_html(key):
+def _preview_top_inline_html(key, right_spacer_px=0):
     """Build native minihtml inline toggle phantom placed after ⋅⋅⋅⋯ in preview."""
     switch_html = _render_switch_html(
         key, is_raw=False, is_top=True, show_toolbar=False
@@ -1033,15 +1104,9 @@ def _preview_top_inline_html(key):
         "chatview-preview-toggle-top",
         "chat-preview-top-inline",
         switch_html,
-        BOTTOM_SWITCH_CSS,
+        RAW_SWITCH_CSS,
+        right_spacer_px=right_spacer_px,
     )
-
-
-def resolve_markdown_preview_raw_mode(mode):
-    """Return True when markdown_preview_mode starts unfolded in raw mode."""
-    if isinstance(mode, str) and mode.strip().lower() == "preview":
-        return False
-    return True
 
 
 class _BasePhantomView:
@@ -1054,10 +1119,25 @@ class _BasePhantomView:
     def _first_line_is_separator(self, region):
         """Return (is_separator_or_blank, first_line_region) for region.begin()."""
         line_reg = self.view.line(region.begin())
-        if not hasattr(self.view, "substr"):
-            return True, line_reg
         line_text = self.view.substr(line_reg).strip()
-        return (not line_text or line_text == "⋅⋅⋅"), line_reg
+        return (not line_text or line_text == AGENT_SEPARATOR), line_reg
+
+    def _right_alignment_spacer(self, line_reg, lead_em=0):
+        """Return inline spacer width that keeps a top switch icon near viewport right."""
+        vx, _ = self.view.viewport_position()
+        vw, _ = self.view.viewport_extent()
+        # Measure from line start rather than line end: an already-mounted
+        # LAYOUT_INLINE phantom at line_reg.end() shifts text_to_layout(end)
+        # to the right edge and would collapse the spacer to 0.
+        ax, _ = self.view.text_to_layout(line_reg.begin())
+        em = self.view.em_width()
+        if vw <= 0 or em <= 0:
+            return 0
+        line_chars = len(self.view.substr(line_reg))
+        # Reserve icon width (~3em at 1.05x) plus 2em margin so minihtml
+        # font metric differences cannot wrap the icon onto the next line.
+        reserved = em * (3 * 1.05 + 2 + line_chars + lead_em)
+        return max(0, int(vx + vw - ax - reserved))
 
     def _set_phantoms(self, store, cls, suffix, key, phantoms):
         ps = store.get(key)
@@ -1080,35 +1160,60 @@ class RawPhantomView(_BasePhantomView):
         super().__init__(view, on_navigate)
         self.phantom_sets = {}
 
-    def show(self, key, region, show_toolbar=False):
-        """Render and mount both top and bottom raw toggle phantoms."""
-        phantoms = [
-            self._build_top_phantom(key, region, show_toolbar),
-            sublime.Phantom(
-                self._bottom_anchor(region),
-                _raw_toggle_html(key, is_top=False),
-                sublime.LAYOUT_INLINE,
-                on_navigate=self.on_navigate,
-            ),
-        ]
-        self._set_phantoms(
-            self.phantom_sets, sublime.PhantomSet, "raw", key, phantoms
-        )
+    def show(self, key, region, show_toolbar=False, include_bottom=True):
+        """Render and mount raw toggle phantoms for key."""
+        phantoms = []
+        if self._enable_top_toggle(region, show_toolbar):
+            phantoms.append(self._build_top_phantom(key, region, show_toolbar))
+        if include_bottom:
+            phantoms.append(
+                sublime.Phantom(
+                    self._bottom_anchor(region),
+                    _raw_toggle_html(key, is_top=False),
+                    sublime.LAYOUT_INLINE,
+                    on_navigate=self.on_navigate,
+                )
+            )
+        if phantoms:
+            self._set_phantoms(
+                self.phantom_sets, sublime.PhantomSet, "raw", key, phantoms
+            )
+        else:
+            self.clear(key)
 
     def show_top_only(self, key, region, show_toolbar=False):
         """Keep only the top raw toggle phantom during deferred fold."""
         if key in self.phantom_sets:
-            self.phantom_sets[key].update(
-                [self._build_top_phantom(key, region, show_toolbar)]
+            self.show(
+                key, region, show_toolbar=show_toolbar, include_bottom=False
             )
 
     def clear(self, key):
         """Clear all raw phantoms associated with key."""
         self._clear_phantom_set(self.phantom_sets, key)
 
+    def _enable_top_toggle(self, region, show_toolbar=False):
+        """Return True when the raw top toggle should be shown."""
+        if show_toolbar:
+            return True
+        is_sep, _ = self._first_line_is_separator(region)
+        if not is_sep:
+            return False
+        start_y = self.view.text_to_layout(region.begin())[1]
+        end_y = self.view.text_to_layout(region.end())[1]
+        return (
+            max(0, end_y - start_y) + self.view.line_height()
+            >= RAW_TOP_TOGGLE_MIN_HEIGHT_PX
+        )
+
     def _build_top_phantom(self, key, region, show_toolbar):
         top_anchor, top_layout = self._top_layout(
             region, show_toolbar=show_toolbar
+        )
+        spacer_px = (
+            0
+            if show_toolbar
+            else self._right_alignment_spacer(self.view.line(top_anchor.begin()))
         )
         return sublime.Phantom(
             top_anchor,
@@ -1116,21 +1221,18 @@ class RawPhantomView(_BasePhantomView):
                 key,
                 is_top=True,
                 show_toolbar=show_toolbar,
-                inline=top_layout == sublime.LAYOUT_INLINE,
+                right_spacer_px=spacer_px,
             ),
             top_layout,
             on_navigate=self.on_navigate,
         )
 
     def _top_layout(self, region, show_toolbar=False):
-        """Place raw top icon inline after ⋅⋅⋅, or as a block for toolbar/fallback."""
+        """Place raw top icon inline after ⋅⋅⋅, or as a block when toolbar is on."""
         is_sep, line_reg = self._first_line_is_separator(region)
         if not is_sep:
-            if line_reg.begin() > 0:
-                prev_end = line_reg.begin() - 1
-                return sublime.Region(prev_end, prev_end), sublime.LAYOUT_BLOCK
-            end_pt = line_reg.end()
-            return sublime.Region(end_pt, end_pt), sublime.LAYOUT_INLINE
+            anchor_pt = max(0, line_reg.begin() - 1)
+            return sublime.Region(anchor_pt, anchor_pt), sublime.LAYOUT_BLOCK
         top_pt = line_reg.end()
         layout = sublime.LAYOUT_BLOCK if show_toolbar else sublime.LAYOUT_INLINE
         return sublime.Region(top_pt, top_pt), layout
@@ -1138,35 +1240,30 @@ class RawPhantomView(_BasePhantomView):
     def _bottom_anchor(self, region):
         """Return zero-width region at the end of the last non-blank line."""
         end = region.end()
-        if hasattr(self.view, "substr"):
-            if end > region.begin() and hasattr(self.view, "line"):
-                # Keep bottom toggle on the blank/NBSP line below a trailing HTML table
-                line_reg = self.view.line(end)
-                if (
-                    line_reg.begin() > region.begin()
-                    and not self.view.substr(line_reg).strip()
-                ):
-                    pt = line_reg.begin()
-                    return sublime.Region(pt, pt)
-            pt = end
-            probe = self.view.substr(pt - 1) if pt > region.begin() else ""
-            if probe:
-                while pt > region.begin():
-                    ch = self.view.substr(pt - 1)
-                    if not ch or not ch.isspace():
-                        break
-                    pt -= 1
-                last_pt = (
-                    max(region.begin(), pt - 1)
-                    if pt > region.begin()
-                    else region.begin()
-                )
-                line_end = (
-                    self.view.line(last_pt).end()
-                    if hasattr(self.view, "line")
-                    else pt
-                )
-                return sublime.Region(line_end, line_end)
+        if end > region.begin():
+            # Keep bottom toggle on the blank/NBSP line below a trailing HTML table
+            line_reg = self.view.line(end)
+            if (
+                line_reg.begin() > region.begin()
+                and not self.view.substr(line_reg).strip()
+            ):
+                pt = line_reg.begin()
+                return sublime.Region(pt, pt)
+        pt = end
+        probe = self.view.substr(pt - 1) if pt > region.begin() else ""
+        if probe:
+            while pt > region.begin():
+                ch = self.view.substr(pt - 1)
+                if not ch or not ch.isspace():
+                    break
+                pt -= 1
+            last_pt = (
+                max(region.begin(), pt - 1)
+                if pt > region.begin()
+                else region.begin()
+            )
+            line_end = self.view.line(last_pt).end()
+            return sublime.Region(line_end, line_end)
         return sublime.Region(end, end)
 
 
@@ -1192,12 +1289,7 @@ class PreviewPhantomView(_BasePhantomView):
         anchor = sublime.Region(region.end(), region.end())
         card_phantom = mdpopups.Phantom(
             anchor,
-            self._build_card_html(
-                key,
-                md_text,
-                show_toolbar=show_toolbar,
-                include_top=include_top,
-            ),
+            self._build_card_html(key, md_text, include_top=include_top),
             sublime.LAYOUT_BLOCK,
             md=False,
             css=self._card_css,
@@ -1240,11 +1332,7 @@ class PreviewPhantomView(_BasePhantomView):
             "div.mdpopups .termmate-response-preview,\n"
             "div.mdpopups .termmate-response-preview code,\n"
             "div.mdpopups .termmate-response-preview pre,\n"
-            "div.mdpopups .termmate-response-preview .chat-tool-line,\n"
-            ".termmate-response-preview,\n"
-            ".termmate-response-preview code,\n"
-            ".termmate-response-preview pre,\n"
-            ".termmate-response-preview .chat-tool-line {\n"
+            "div.mdpopups .termmate-response-preview .chat-tool-line {\n"
             f"    font-family: {font_family};\n"
             "}"
         )
@@ -1284,14 +1372,14 @@ class PreviewPhantomView(_BasePhantomView):
             body_html = f"<pre>{html.escape(strip_list_separators(processed_md))}</pre>"
         return body_html
 
-    def _build_card_html(self, key, md_text, show_toolbar=False, include_top=True):
+    def _build_card_html(self, key, md_text, include_top=True):
         body_html = self._render_body_html(md_text)
         footer_html = _preview_footer_html(key)
         preview_block = (
             f'<div class="termmate-response-preview">{body_html}{footer_html}</div>'
         )
         if include_top:
-            top_bar = _preview_toggle_html(key, show_toolbar=show_toolbar)
+            top_bar = _preview_toggle_html(key)
             return f"{top_bar}{preview_block}"
         return f'<div class="termmate-response-top-spacer">{preview_block}</div>'
 
@@ -1311,10 +1399,16 @@ class PreviewPhantomView(_BasePhantomView):
         )
         if top_anchor is None:
             self._clear_phantom_set(self.top_phantom_sets, key)
-            return True
+            return show_toolbar
         top_ph = sublime.Phantom(
             top_anchor,
-            _preview_top_inline_html(key),
+            _preview_top_inline_html(
+                key,
+                right_spacer_px=self._right_alignment_spacer(
+                    self.view.line(region.begin()),
+                    lead_em=PREVIEW_FOLD_MARKER_EM,
+                ),
+            ),
             sublime.LAYOUT_INLINE,
             on_navigate=self.on_navigate,
         )
@@ -1335,25 +1429,20 @@ class _ViewportScrollAnchor:
         self.view = view
 
     def can_defer_fold(self, region):
-        """Return True when layout geometry supports deferred fold anchoring."""
-        return (
-            self._viewport_geometry() is not None
-            and self._layout_y(region.end()) is not None
-        )
+        """Return True when the viewport is laid out for deferred fold anchoring."""
+        _, _, _, vh = self._viewport_geometry()
+        return vh > 0
 
     def capture(self, region, is_top):
         """Return viewport-relative Y of the top or bottom anchor before toggling."""
-        pre_vp = self._viewport_geometry()
-        if pre_vp is None:
+        _, vy, _, vh = self._viewport_geometry()
+        if vh <= 0:
             return None
         if is_top:
             anchor_y = self._layout_y(self.view.line(region.begin()).begin())
         else:
-            pre_bounds = self._entry_layout_bounds(region)
-            anchor_y = pre_bounds[1] if pre_bounds is not None else None
-        if anchor_y is None:
-            return None
-        return anchor_y - pre_vp[1]
+            anchor_y = self._entry_layout_bounds(region)[1]
+        return anchor_y - vy
 
     def restore(self, region, is_top, pre_screen_y):
         """Restore viewport scroll position around the toggled response anchor."""
@@ -1362,94 +1451,42 @@ class _ViewportScrollAnchor:
         else:
             self._scroll_bottom(region, pre_screen_y)
 
-    @staticmethod
-    def _as_float_pair(value):
-        if (
-            isinstance(value, (tuple, list))
-            and len(value) >= 2
-            and isinstance(value[0], (int, float))
-            and isinstance(value[1], (int, float))
-            and not isinstance(value[0], bool)
-            and not isinstance(value[1], bool)
-        ):
-            return (float(value[0]), float(value[1]))
-        return None
-
     def _layout_y(self, point):
-        fn = getattr(self.view, "text_to_layout", None)
-        if not callable(fn):
-            return None
-        pair = self._as_float_pair(fn(point))
-        return pair[1] if pair is not None else None
+        return float(self.view.text_to_layout(point)[1])
 
     def _viewport_geometry(self):
-        pos_fn = getattr(self.view, "viewport_position", None)
-        ext_fn = getattr(self.view, "viewport_extent", None)
-        if not callable(pos_fn) or not callable(ext_fn):
-            return None
-        pos = self._as_float_pair(pos_fn())
-        ext = self._as_float_pair(ext_fn())
-        if pos is None or ext is None:
-            return None
-        return (pos[0], pos[1], ext[0], ext[1])
+        vx, vy = self.view.viewport_position()
+        vw, vh = self.view.viewport_extent()
+        return (float(vx), float(vy), float(vw), float(vh))
 
     def _line_height(self):
-        fn = getattr(self.view, "line_height", None)
-        val = fn() if callable(fn) else None
-        if isinstance(val, (int, float)) and not isinstance(val, bool) and val > 0:
-            return float(val)
-        return 20.0
+        val = self.view.line_height()
+        return float(val) if val > 0 else 20.0
 
     def _entry_bottom_y(self, region, top_y):
         """Resolve Y below any LAYOUT_BLOCK phantoms anchored at region.end()."""
-        bot_pt = region.end()
-        bot_line_end = (
-            self.view.line(bot_pt).end() if hasattr(self.view, "line") else bot_pt
-        )
-        view_size = self.view.size() if hasattr(self.view, "size") else None
-        if not isinstance(view_size, int) or isinstance(view_size, bool):
-            return None
+        bot_line_end = self.view.line(region.end()).end()
+        view_size = self.view.size()
         if bot_line_end < view_size:
             after_y = self._layout_y(min(view_size, bot_line_end + 1))
-            if after_y is not None and after_y >= top_y:
+            if after_y >= top_y:
                 return after_y
-        ext_fn = getattr(self.view, "layout_extent", None)
-        if callable(ext_fn):
-            ext = self._as_float_pair(ext_fn())
-            if ext is not None:
-                return max(top_y, ext[1])
-        return None
+        return max(top_y, float(self.view.layout_extent()[1]))
 
     def _entry_layout_bounds(self, region):
-        top_pt = self.view.line(region.begin()).begin()
-        top_y = self._layout_y(top_pt)
-        if top_y is None:
-            return None
-        bot_y = self._entry_bottom_y(region, top_y)
-        if bot_y is None:
-            return None
-        return (top_y, bot_y)
+        top_y = self._layout_y(self.view.line(region.begin()).begin())
+        return (top_y, self._entry_bottom_y(region, top_y))
 
     def _clamp_scroll_past_end(self, target_vy, vh):
-        settings_fn = getattr(self.view, "settings", None)
-        settings = settings_fn() if callable(settings_fn) else None
-        if settings is not None and settings.get("scroll_past_end", True) is False:
-            ext_fn = getattr(self.view, "layout_extent", None)
-            ext = self._as_float_pair(ext_fn()) if callable(ext_fn) else None
-            if ext is not None:
-                return min(target_vy, max(0.0, ext[1] - vh))
+        if self.view.settings().get("scroll_past_end", True) is False:
+            layout_h = float(self.view.layout_extent()[1])
+            return min(target_vy, max(0.0, layout_h - vh))
         return target_vy
 
     def _scroll_top(self, reg, pre_screen_y):
         top_pt = self.view.line(reg.begin()).begin()
         top_y = self._layout_y(top_pt)
-        vp = self._viewport_geometry()
-        set_vp = getattr(self.view, "set_viewport_position", None)
-        if top_y is None or vp is None or not callable(set_vp):
-            self.view.show(top_pt, False)
-            return
-
-        vx, _, _, vh = vp
+        vx, _, _, vh = self._viewport_geometry()
         if vh <= 0:
             self.view.show(top_pt, False)
             return
@@ -1462,18 +1499,11 @@ class _ViewportScrollAnchor:
 
         target_vy = max(0.0, top_y - desired)
         target_vy = self._clamp_scroll_past_end(target_vy, vh)
-        set_vp((vx, target_vy), False)
+        self.view.set_viewport_position((vx, target_vy), False)
 
     def _scroll_bottom(self, reg, pre_screen_y):
-        bounds = self._entry_layout_bounds(reg)
-        vp = self._viewport_geometry()
-        set_vp = getattr(self.view, "set_viewport_position", None)
-        if bounds is None or vp is None or not callable(set_vp):
-            self.view.show(reg.end(), False)
-            return
-
-        top_y, bot_y = bounds
-        vx, _, _, vh = vp
+        top_y, bot_y = self._entry_layout_bounds(reg)
+        vx, _, _, vh = self._viewport_geometry()
         if vh <= 0:
             self.view.show(reg.end(), False)
             return
@@ -1495,52 +1525,173 @@ class _ViewportScrollAnchor:
 
         target_vy = max(0.0, bot_y - desired)
         target_vy = self._clamp_scroll_past_end(target_vy, vh)
-        set_vp((vx, target_vy), False)
+        self.view.set_viewport_position((vx, target_vy), False)
 
 
 class ResponsePhantomManager:
     """Own agent response regions and coordinate raw/preview toggle transitions."""
 
-    REGION_PREFIX = "term_chat_response_"
-    PERSISTENT_REGIONS_KEY = "term_chat_response_regions"
+    REGION_PREFIX = RESPONSE_REGION_PREFIX
+    PERSISTENT_REGIONS_KEY = RESPONSE_PERSISTENT_REGIONS_KEY
     _PREVIEW_SETTLE_DELAY_MS = 30
 
     def __init__(
         self,
         view,
-        max_width_getter=None,
-        on_navigate_link=None,
-        default_raw_mode_getter=None,
-        show_toolbar_getter=None,
         table_manager=None,
+        max_width_getter=None,
+        input_start_fn=None,
+        cwd_getter=None,
     ):
         self.view = view
-        self.max_width_getter = max_width_getter
-        self.on_navigate_link = on_navigate_link
-        self.default_raw_mode_getter = default_raw_mode_getter
-        self.show_toolbar_getter = show_toolbar_getter
-        self.table_manager = table_manager
+        self.max_width_getter = (
+            max_width_getter
+            if max_width_getter is not None
+            else lambda: get_view_content_width(view)
+        )
+        if table_manager is not None:
+            self.table_manager = table_manager
+        elif view is not None:
+            self.table_manager = TablePhantomManager(view)
+        else:
+            self.table_manager = None
+        self.input_start_fn = input_start_fn
+        self._formatter = MarkdownFormatter(
+            max_width_getter=self.max_width_getter
+        )
+        self.cwd_getter = cwd_getter
+        self._current_resp_start = None
         self._entries = {}
         self.next_id = 0
         self.raw_view = RawPhantomView(view, self._on_navigate)
         self.preview_view = PreviewPhantomView(
             view,
             self._on_navigate,
-            max_width_getter=max_width_getter,
+            max_width_getter=self.max_width_getter,
         )
         self._scroll_anchor = _ViewportScrollAnchor(view)
 
     @property
     def is_available(self):
-        return bool(
-            HAS_MDPOPUPS
-            and mdpopups is not None
-            and self.view is not None
-            and hasattr(sublime, "PhantomSet")
-            and hasattr(sublime, "Phantom")
-            and hasattr(mdpopups, "PhantomSet")
-            and hasattr(mdpopups, "Phantom")
+        return bool(HAS_MDPOPUPS and mdpopups is not None and self.view is not None)
+
+    @staticmethod
+    def _load_settings():
+        return sublime.load_settings(SETTINGS_FILE)
+
+    @property
+    def is_enabled(self):
+        """Return True if full-response Markdown preview rendering is active."""
+        if not self.is_available:
+            return False
+        return bool(self._load_settings().get("enable_markdown_preview", True))
+
+    def is_default_raw_mode(self):
+        """Return True when completed responses start in raw mode."""
+        return not bool(
+            self._load_settings().get("auto_preview_agent_message", False)
         )
+
+    def is_toolbar_enabled(self):
+        """Return True when top response toggles use the full switch toolbar."""
+        return bool(self._load_settings().get("show_preview_toolbar", False))
+
+    def should_format_tables(self):
+        """Format tables unless preview is enabled with destructive 'bordered' style."""
+        if not self.is_enabled:
+            return True
+        return self._formatter._get_table_style() != "bordered"
+
+    def format_markdown(self, text, flush=False):
+        """Format markdown text, preserving raw tables when preview is active."""
+        format_tables = self.should_format_tables()
+        formatted = self._formatter.format(
+            text or "", flush=flush, format_tables=format_tables
+        )
+        return formatted, self._formatter.take_html_tables()
+
+    @property
+    def has_active_response(self):
+        """Return True when an in-flight response start offset is recorded."""
+        return self._current_resp_start is not None
+
+    def flush_markdown(self):
+        """Flush any buffered markdown/table tail without mutating the view."""
+        if not (self._formatter.remaining_text or self._formatter.table_buffer):
+            return "", []
+        return self.format_markdown("", flush=True)
+
+    def mark_start(self, pos):
+        """Record the start offset of the active agent response body."""
+        if self._current_resp_start is None and self.is_enabled:
+            self._current_resp_start = pos
+
+    def on_output_appended(
+        self, insert_at, text, html_tables=None, mark_resp_start=False
+    ):
+        """Handle post-insert response start marking and HTML table phantoms."""
+        if mark_resp_start:
+            stripped = text.lstrip("\r\n")
+            if stripped.startswith(AGENT_SEPARATOR):
+                leading = len(text) - len(stripped)
+                start_pos = insert_at + leading + len(AGENT_SEPARATOR)
+            else:
+                start_pos = insert_at
+            self.mark_start(start_pos)
+        if html_tables and self.table_manager is not None:
+            for table in html_tables:
+                start = insert_at + table["start"]
+                end = insert_at + table["end"]
+                self.table_manager.add(
+                    sublime.Region(start, end), table["html"]
+                )
+
+    def reset_formatter(self):
+        """Recreate the owned MarkdownFormatter for a new turn."""
+        self._formatter = MarkdownFormatter(
+            max_width_getter=self.max_width_getter
+        )
+
+    def _output_end(self):
+        if self.input_start_fn is not None:
+            return self.input_start_fn(self.view, 0) - 1
+        return self.view.size()
+
+    def _resolve_region_text(self, resp_start):
+        region = self.resolve_region(resp_start, self._output_end())
+        if region is None:
+            return None, None
+        md_text = self.view.substr(region)
+        if not md_text or not md_text.strip():
+            return None, None
+        return region, md_text
+
+    def finalize(self, raw_mode=None):
+        """Register the active agent response region from the current buffer."""
+        resp_start = self._current_resp_start
+        self._current_resp_start = None
+        if resp_start is None or not self.is_enabled or not self._is_view_valid():
+            return None
+        region, md_text = self._resolve_region_text(resp_start)
+        if region is None:
+            return None
+        follow = should_autoscroll(self.view)
+        key = self.add(region, md_text, raw_mode=raw_mode)
+        if key is not None and follow and not self._resolve_raw_mode(raw_mode):
+            self._schedule_autoscroll_bottom()
+        return key
+
+    def _schedule_autoscroll_bottom(self):
+        # Fold clamps y upward; clear CHAT_LAST_Y so follow-up appends stay
+        # attached, then scroll once after async phantom layout finishes.
+        self.view.settings().erase(CHAT_LAST_Y)
+
+        def _scroll_bottom(v=self.view):
+            if v and v.is_valid() and v.settings().get(CHAT_AUTOSCROLL, True):
+                v.show(v.size())
+                v.settings().set(CHAT_LAST_Y, v.viewport_position()[1])
+
+        sublime.set_timeout(_scroll_bottom, 50)
 
     def _sync_persistent_regions(self):
         """Persist all active response bounds on the view for restart recovery."""
@@ -1587,7 +1738,7 @@ class ResponsePhantomManager:
             )
         return sublime.Region(resp_start, resp_end)
 
-    def add(self, region, md_text, raw_mode=None, _sync_persistent=True):
+    def add(self, region, md_text, raw_mode=None, _sync_persistent=True, _reset_fold=False):
         """Register the agent response region and render its toggle/preview phantoms."""
         if (
             not self.is_available
@@ -1612,13 +1763,16 @@ class ResponsePhantomManager:
         self._entries[key] = entry
         if _sync_persistent:
             self._sync_persistent_regions()
-        self._apply_fold_state(region, use_raw)
+        # Preserve existing raw-mode diff/table folds on newly finalized output;
+        # only reset folds when entering preview or restoring persisted regions.
+        if not use_raw or _reset_fold:
+            self._apply_fold_state(region, use_raw)
         self._render_entry(entry, region)
         return key
 
     def restore(self):
         """Rebuild response entries in raw mode from persisted view regions."""
-        if not self.is_available or not self._is_view_valid():
+        if not self.is_enabled or not self._is_view_valid():
             return 0
         persisted = list(self.view.get_regions(self.PERSISTENT_REGIONS_KEY))
         if not persisted:
@@ -1635,25 +1789,27 @@ class ResponsePhantomManager:
             if not md_text or not md_text.strip():
                 self.view.unfold(reg)
                 continue
-            if self.add(reg, md_text, raw_mode=True, _sync_persistent=False) is not None:
+            key = self.add(reg, md_text, raw_mode=True, _sync_persistent=False, _reset_fold=True)
+            if key is not None:
                 existing.add((reg.begin(), reg.end()))
                 restored += 1
         self._sync_persistent_regions()
         return restored
 
     def refresh(self):
-        """Re-render active preview phantoms (e.g. after theme/width changes)."""
+        """Re-render active table and response phantoms after theme/width changes."""
+        if self.table_manager is not None:
+            self.table_manager.refresh()
         if not self.is_available or not self._is_view_valid():
             return
         for entry in list(self._entries.values()):
-            if entry["raw_mode"]:
-                continue
             region = self._resolve_active_region(entry)
             if region is not None:
                 self._render_entry(entry, region)
 
     def truncate(self, cut_point):
         """Unfold and drop response entries at or after cut_point (rewind)."""
+        self._current_resp_start = None
         kept = {}
         for key, entry in self._entries.items():
             reg = self._entry_region(key)
@@ -1668,16 +1824,13 @@ class ResponsePhantomManager:
 
     def clear(self):
         """Unfold and remove all response regions and phantoms."""
+        self._current_resp_start = None
         for entry in self._entries.values():
             self._dispose_entry(entry)
         self._entries = {}
         self._sync_persistent_regions()
         if self.table_manager is not None:
             self.table_manager.clear()
-
-    def has_entries(self):
-        """Return True when at least one response region is tracked."""
-        return bool(self._entries)
 
     def _active_entries(self):
         """Return active (key, entry, region) tuples in insertion order."""
@@ -1688,32 +1841,18 @@ class ResponsePhantomManager:
                 active.append((key, entry, reg))
         return active
 
-    def active_entries(self):
-        """Return active (key, raw_mode, region) tuples in insertion order."""
-        return [
-            (key, entry["raw_mode"], reg)
-            for key, entry, reg in self._active_entries()
-        ]
-
     @staticmethod
     def _anchor_is_top(bounds, vy, vy_end):
         """Return True to anchor the top of a response, False to anchor the bottom."""
-        if bounds is None:
-            return True
         top_y, bot_y = bounds
         return top_y >= vy or (bot_y > vy_end and (vy - top_y) <= (bot_y - vy_end))
 
     def is_point_in_viewport(self, point):
-        """Return True if point is visible, False if off-screen, or None if unknown."""
-        vp = self._scroll_anchor._viewport_geometry()
-        if vp is None or vp[3] <= 0:
-            return None
-        if point is None:
+        """Return True if point is visible in the current viewport."""
+        _, vy, _, vh = self._scroll_anchor._viewport_geometry()
+        if vh <= 0 or point is None:
             return False
         cursor_y = self._scroll_anchor._layout_y(point)
-        if cursor_y is None:
-            return False
-        _, vy, _, vh = vp
         line_h = self._scroll_anchor._line_height()
         return (cursor_y + line_h > vy) and (cursor_y < vy + vh)
 
@@ -1722,19 +1861,16 @@ class ResponsePhantomManager:
         active = self._active_entries()
         if not active:
             return None
-        vp = self._scroll_anchor._viewport_geometry()
-        if vp is None or vp[3] <= 0:
+        _, vy, _, vh = self._scroll_anchor._viewport_geometry()
+        if vh <= 0:
             return None
 
-        _, vy, _, vh = vp
         vy_end = vy + vh
         best_key = None
         best_is_top = True
         best_overlap = 0.0
         for key, _, reg in active:
             bounds = self._scroll_anchor._entry_layout_bounds(reg)
-            if bounds is None:
-                continue
             top_y, bot_y = bounds
             overlap = min(bot_y, vy_end) - max(top_y, vy)
             if overlap > 0 and overlap >= best_overlap:
@@ -1743,6 +1879,55 @@ class ResponsePhantomManager:
                 best_is_top = self._anchor_is_top(bounds, vy, vy_end)
 
         return (best_key, best_is_top) if best_key is not None else None
+
+    def _resolve_visible_cursor_target(self, active, point, input_start=None):
+        """Resolve target when the cursor is visible in the viewport."""
+        if point is None:
+            return None
+        if input_start is not None and point >= input_start:
+            return (active[-1][0], False)
+        for key, entry, reg in active:
+            line_begin = self.view.line(reg.begin()).begin()
+            line_end = self.view.line(reg.end()).end()
+            if line_begin <= point <= line_end:
+                is_top = (
+                    (point - line_begin) <= (line_end - point)
+                    if entry["raw_mode"]
+                    else True
+                )
+                return (key, is_top)
+        return None
+
+    def _input_editable_start(self):
+        if self.input_start_fn is None:
+            return None
+        pos = self.input_start_fn(self.view, -1)
+        return pos + 1 if isinstance(pos, int) and pos >= 0 else None
+
+    def toggle(self, scope="auto"):
+        """Toggle all responses or the response at cursor/viewport."""
+        if scope == "all":
+            return self.toggle_all()
+        sel = self.view.sel()
+        point = sel[0].begin() if sel else None
+        return self.toggle_auto(point, self._input_editable_start())
+
+    def toggle_auto(self, point=None, input_start=None):
+        """Toggle the response at cursor (if visible) or with largest viewport overlap."""
+        active = self._active_entries()
+        if not active:
+            return False
+        target = (
+            self._resolve_visible_cursor_target(active, point, input_start)
+            if self.is_point_in_viewport(point)
+            else None
+        )
+        if target is None:
+            target = self.viewport_target()
+        if target is None:
+            return False
+        self.toggle_entry(target[0], is_top=target[1])
+        return True
 
     def toggle_all(self):
         """Toggle all active response entries between raw and preview mode."""
@@ -1813,45 +1998,56 @@ class ResponsePhantomManager:
         self._scroll_anchor.restore(reg, is_top, pre_screen_y)
 
     def _on_navigate(self, href):
+        if not href:
+            return
         if href.startswith("toggle:"):
             parts = href.split(":", 2)
             key = parts[1]
             is_top = (parts[2] == "top") if len(parts) > 2 else True
             self.toggle_entry(key, is_top=is_top)
-        elif self.on_navigate_link:
-            self.on_navigate_link(href)
+        else:
+            self._open_link(href)
+
+    def _open_link(self, href):
+        if not self._is_view_valid():
+            return
+        window = self.view.window()
+        if not window:
+            return
+        cwd = self.cwd_getter() if callable(self.cwd_getter) else self.cwd_getter
+        open_markdown_link(href, cwd, window)
 
     def _is_view_valid(self):
-        return bool(
-            self.view
-            and (not hasattr(self.view, "is_valid") or self.view.is_valid())
-        )
-
-    @staticmethod
-    def _resolve_bool_getter(getter, default):
-        if getter is not None:
-            try:
-                value = getter() if callable(getter) else getter
-                return bool(value)
-            except Exception:
-                pass
-        return default
+        return bool(self.view and self.view.is_valid())
 
     def _resolve_raw_mode(self, raw_mode=None):
         if raw_mode is not None:
             return bool(raw_mode)
-        return self._resolve_bool_getter(self.default_raw_mode_getter, True)
-
-    def _resolve_show_toolbar(self):
-        return self._resolve_bool_getter(self.show_toolbar_getter, False)
+        return self.is_default_raw_mode()
 
     def _entry_region(self, key):
         regions = self.view.get_regions(key)
         return regions[0] if regions else None
 
+    def _refold_diffs(self, region):
+        """Re-apply settings-driven diff folds after unfolding a response region."""
+        settings = self._load_settings()
+        ranges = extract_diff_fold_ranges(
+            self.view.substr(region),
+            settings.get("diff_fold_limit", 200),
+            preview_lines=settings.get("diff_preview_lines", 5),
+        )
+        for start, end in ranges:
+            if end > start:
+                self.view.fold(
+                    sublime.Region(region.begin() + start, region.begin() + end)
+                )
+
     def _apply_fold_state(self, region, raw_mode):
         self.view.unfold(region)
-        if not raw_mode:
+        if raw_mode:
+            self._refold_diffs(region)
+        else:
             self.view.fold(region)
         if self.table_manager is not None:
             self.table_manager.sync_response_region(region, raw_mode)
@@ -1881,7 +2077,7 @@ class ResponsePhantomManager:
     def _render_entry(self, entry, region):
         """Sync raw or preview phantoms for entry at its resolved region."""
         key = entry["key"]
-        show_toolbar = self._resolve_show_toolbar()
+        show_toolbar = self.is_toolbar_enabled()
         if entry["raw_mode"]:
             self.preview_view.clear(key)
             self.raw_view.show(key, region, show_toolbar=show_toolbar)

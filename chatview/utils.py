@@ -1,6 +1,11 @@
 import logging
 import difflib
+import os
+import re
+import urllib.parse
 import sublime
+
+_WINDOWS_DRIVE_PATH_RE = re.compile(r'^[a-zA-Z]:[\\/]')
 
 
 LOG = logging.getLogger("TermMate")
@@ -113,4 +118,85 @@ def format_token_count(count):
     val = n / 1_000_000.0
     formatted = f"{val:.1f}"
     return f"{formatted[:-2] if formatted.endswith('.0') else formatted}M"
+
+
+def _is_windows_abs_path(path):
+    return bool(_WINDOWS_DRIVE_PATH_RE.match(path)) or path.startswith(
+        ("\\\\", "//")
+    )
+
+
+def _resolve_path(path_part, cwd):
+    return (
+        path_part
+        if os.path.isabs(path_part) or _is_windows_abs_path(path_part)
+        else os.path.normpath(os.path.join(cwd, path_part))
+    )
+
+
+def _parse_markdown_file_target(target, cwd):
+    """Resolve a Markdown link target to (absolute path, line, column)."""
+    target = urllib.parse.unquote(target.strip())
+    if target.lower().startswith("file://"):
+        parsed = urllib.parse.urlparse(target)
+        path = parsed.path
+        if parsed.netloc and parsed.netloc.lower() != "localhost":
+            path = f"//{parsed.netloc}{path}"
+        elif re.match(r'^/[a-zA-Z]:[\\/]', path):
+            path = path[1:]
+        target = path
+        if parsed.fragment:
+            target += f"#{parsed.fragment}"
+    elif (
+        not _is_windows_abs_path(target)
+        and re.match(r'^[a-z][a-z0-9+.-]*:', target, re.IGNORECASE)
+    ):
+        return None
+
+    line = None
+    column = None
+    fragment = re.search(r'#L(\d+)(?:C(\d+)|-L\d+)?$', target)
+    if fragment:
+        line = int(fragment.group(1))
+        column = int(fragment.group(2)) if fragment.group(2) else None
+        target = target[:fragment.start()]
+    else:
+        encoded_position = re.match(r'^(.*?):(\d+)(?::(\d+))?$', target)
+        if encoded_position:
+            target = encoded_position.group(1)
+            line = int(encoded_position.group(2))
+            column = (
+                int(encoded_position.group(3))
+                if encoded_position.group(3)
+                else None
+            )
+
+    path = _resolve_path(target, cwd)
+    if not os.path.isfile(path):
+        return None
+    return path, line, column
+
+
+def open_file_target(window, abs_path, line=None, column=None):
+    """Open a resolved file target in the given Sublime window."""
+    if not window:
+        return False
+    if line is not None:
+        encoded = f"{abs_path}:{line}:{column or 0}"
+        window.open_file(encoded, sublime.ENCODED_POSITION)
+    else:
+        window.open_file(abs_path)
+    return True
+
+
+def open_markdown_link(href, cwd, window):
+    """Resolve and open a Markdown or toolfile: link in window."""
+    if not href or not window:
+        return False
+    target = href[len("toolfile:"):] if href.startswith("toolfile:") else href
+    result = _parse_markdown_file_target(target, cwd)
+    if result is None:
+        return False
+    abs_path, line, column = result
+    return open_file_target(window, abs_path, line, column)
 
