@@ -1,0 +1,6 @@
+TermMate 0.10.0
+===============
+
+- Markdown Preview for Agent Responses
+  Renders completed agent responses as formatted Markdown preview in the
+  chat tab, with toggle button between raw Markdown and rendered preview.
