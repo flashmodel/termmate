@@ -3,22 +3,21 @@ import json
 import logging
 import os
 import re
-import urllib.parse
 import xml.etree.ElementTree
 
 import sublime
 
 from . import utils
+from .utils import (
+    _is_windows_abs_path,
+    _parse_markdown_file_target,
+    _resolve_path,
+    open_file_target,
+)
 
 LOG = logging.getLogger("TermMate")
 
-_WINDOWS_DRIVE_PATH_RE = re.compile(r'^[a-zA-Z]:[\\/]')
 _TOOL_ARGUMENTS_MAX_CHARS = 300
-
-
-def _is_windows_abs_path(path):
-    return bool(_WINDOWS_DRIVE_PATH_RE.match(path)) or path.startswith(
-        ("\\\\", "//"))
 
 
 def _format_tool_value(value):
@@ -79,12 +78,6 @@ def normalize_model(m: dict) -> dict:
 def _make_tool_file_re(tool_names):
     alt = "|".join(re.escape(n) for n in tool_names)
     return re.compile(rf'^⏺ (?:{alt}) (.+?)(?:#L(\d+)(?:-L(\d+))?)?(?:,.*)?$')
-
-
-def _resolve_path(path_part, cwd):
-    return (path_part
-            if os.path.isabs(path_part) or _is_windows_abs_path(path_part)
-            else os.path.normpath(os.path.join(cwd, path_part)))
 
 
 def _resolve_rel_path(path, cwd):
@@ -180,44 +173,6 @@ _HUNK_LINE_RE = re.compile(r'^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@')
 _MARKDOWN_LINK_RE = re.compile(
     r'(?<!!)\[[^\]\n]*\]\(\s*(?:<([^>\n]+)>|([^\s)\n]+))'
 )
-
-
-def _parse_markdown_file_target(target, cwd):
-    """Resolve a Markdown link target to (absolute path, line, column)."""
-    target = urllib.parse.unquote(target.strip())
-    if target.lower().startswith("file://"):
-        parsed = urllib.parse.urlparse(target)
-        path = parsed.path
-        if parsed.netloc and parsed.netloc.lower() != "localhost":
-            path = f"//{parsed.netloc}{path}"
-        elif re.match(r'^/[a-zA-Z]:[\\/]', path):
-            path = path[1:]
-        target = path
-        if parsed.fragment:
-            target += f"#{parsed.fragment}"
-    elif (not _is_windows_abs_path(target)
-          and re.match(r'^[a-z][a-z0-9+.-]*:', target, re.IGNORECASE)):
-        return None
-
-    line = None
-    column = None
-    fragment = re.search(r'#L(\d+)(?:C(\d+)|-L\d+)?$', target)
-    if fragment:
-        line = int(fragment.group(1))
-        column = int(fragment.group(2)) if fragment.group(2) else None
-        target = target[:fragment.start()]
-    else:
-        encoded_position = re.match(r'^(.*?):(\d+)(?::(\d+))?$', target)
-        if encoded_position:
-            target = encoded_position.group(1)
-            line = int(encoded_position.group(2))
-            column = (int(encoded_position.group(3))
-                      if encoded_position.group(3) else None)
-
-    path = _resolve_path(target, cwd)
-    if not os.path.isfile(path):
-        return None
-    return path, line, column
 
 
 _REASONING_EFFORT_DESCRIPTIONS = {
@@ -430,9 +385,11 @@ class BaseChatMessageProcessor:
     def append_error(self, error_msg):
         """Append error message to chat view."""
         sublime.set_timeout(
-            lambda: self.session.chat_view.run_command("term_chat_output_append",
-                {"text": f"\n\nError: {error_msg}\n"}),
-            0
+            lambda: self.session.chat_view.run_command(
+                "term_chat_output_append",
+                {"text": f"\n\nError: {error_msg}\n"},
+            ),
+            0,
         )
 
     def open_tool_file(self, line_text, window, view=None, point=None):
@@ -472,12 +429,7 @@ class BaseChatMessageProcessor:
             if result is None:
                 return False
             abs_path, line, column = result
-            if line is not None:
-                encoded = f"{abs_path}:{line}:{column or 0}"
-                window.open_file(encoded, sublime.ENCODED_POSITION)
-            else:
-                window.open_file(abs_path)
-            return True
+            return open_file_target(window, abs_path, line, column)
         return False
 
     def _parse_diff_hunk_line(self, line_text, view, point, cwd):
@@ -546,6 +498,7 @@ class ClaudeMessageProcessor(BaseChatMessageProcessor):
                         text_content += block.text
 
                     elif isinstance(block, dict) and block.get("type") == "tool_use":
+                        need_newline = True
                         if text_content:
                             trailing = len(text_content) - len(text_content.rstrip("\n"))
                             if trailing == 0:
@@ -554,8 +507,6 @@ class ClaudeMessageProcessor(BaseChatMessageProcessor):
                             self.append_content(text_content)
                             text_content = ""
                             need_newline = (trailing < 2)
-                        else:
-                            need_newline = False
 
                         if block.get("name") in ("Edit", "Write"):
                             pass  # defer to tool_use_result

@@ -26,13 +26,17 @@ from .chatprocessor import (
 )
 from .chatpanel import (
     LoadingAnimation, NoticePhantom, RewindConfirmPanel, StatusHint,
-    TablePhantomManager, TokenSummaryPhantom,
+    TokenSummaryPhantom,
 )
 
-from .md_render import MarkdownFormatter
 from .chatrender import (
+    AGENT_SEPARATOR,
     extract_diff_fold_ranges,
     quick_popup_manager,
+    reset_autoscroll,
+    ResponsePhantomManager,
+    should_autoscroll,
+    update_autoscroll,
 )
 from .artifact import FileChangesArtifact, DIFF_VIEW_PATH_KEY, diff_view_click
 from .install import run_install, find_existing_cli, get_agent_list_items
@@ -64,12 +68,9 @@ CHAT_THINK_LEVEL = "chatview_think_level"
 CHAT_PLAN_MODE = "chatview_plan_mode"
 CHAT_AGENT = "chatview_agent_provider"
 CHAT_SESSION_ID = "chatview_session_id"
-CHAT_LAST_Y = "chatview_last_y"
-CHAT_AUTOSCROLL = "chatview_autoscroll"
 CHAT_STATUS_KEY = "termmate.agent_model"
 PACKAGE_NAME = "TermMate"
 PROMPT_PREFIX = "\n❯ "  # transcript prefix for submitted prompts; the live input line uses InputPromptMarker instead
-AGENT_SEPARATOR = "⋅⋅⋅"
 PREFERENCES_CHANGE_KEY = "termmate_chatview_preferences"
 preferences_redraw_scheduled = False
 
@@ -293,8 +294,8 @@ def _refresh_input_phantoms():
         for view_id, session in list(chatview_sessions.items()):
             session.model_phantom.update()
             session.input_marker.update()
-            session.table_phantoms.refresh()
             session.refresh_prompt_buttons()
+            session.response_phantoms.refresh()
             LOG.debug(f"Redrew chat view input phantoms for view {view_id}")
     finally:
         preferences_redraw_scheduled = False
@@ -312,7 +313,7 @@ def _restore_chat_sessions():
 def _reconnect_chat_view(view):
     """
     Reconnect an existing chat view to a new ChatSession after a restart.
-    Appends a reconnection notice, but does not redraw historical phantoms.
+    Restores persisted response toggle phantoms in raw mode and appends a notice.
     """
     window = view.window()
     if not window:
@@ -342,6 +343,7 @@ def _reconnect_chat_view(view):
     )
     chat_threads.register(window, view, session)
     update_agent_model_status(window)
+    session.response_phantoms.restore()
     # Restore the input phantoms at the existing CHAT_INPUT_START position
     session.notice_phantom.show("conversation restored after restart")
     session.model_phantom.update()
@@ -1455,11 +1457,16 @@ class ChatSession:
         self.role = role
         if self.chat_view:
             self.chat_view.settings().set(CHAT_THREAD_LABEL, self.role.value)
-        self._reset_markdown_formatter()
         self.cwd = cwd
         self.add_dirs = add_dirs or []
+        self.response_phantoms = ResponsePhantomManager(
+            self.chat_view,
+            input_start_fn=get_input_start,
+            cwd_getter=lambda: (
+                self.agent_thread.cwd if self.agent_thread else self.cwd
+            ),
+        )
         self.loading_animation = LoadingAnimation(self.chat_view)
-        self.table_phantoms = TablePhantomManager(self.chat_view)
 
         self.notice_phantom = NoticePhantom(
             self.chat_view,
@@ -1577,47 +1584,46 @@ class ChatSession:
         """Called when available models are loaded or updated from the agent."""
         update_agent_model_status(self.window)
 
-    def _reset_markdown_formatter(self):
-        self.markdown_formatter = MarkdownFormatter(
-            max_width_getter=self._get_current_view_width,
-        )
-
-    def _get_current_view_width(self):
-        view = self.chat_view
-        try:
-            wrap_width = view.settings().get("wrap_width", 0)
-            if (isinstance(wrap_width, int)
-                    and not isinstance(wrap_width, bool)
-                    and wrap_width > 0):
-                return max(20, wrap_width - 4)
-
-            viewport_width, _ = view.viewport_extent()
-            character_width = view.em_width()
-            if viewport_width > 0 and character_width > 0:
-                return max(
-                    20,
-                    int(viewport_width / character_width) - 4,
-                )
-        except Exception:
-            pass
-        return None
-
     def append_markdown(self, text, flush=False, is_tool=False):
         """Format and append Markdown content to the chat view."""
+        mark_resp_start = False
         if self.pending_response_separator and text:
             self.pending_response_separator = False
+            mark_resp_start = True
             clean = text.lstrip("\r\n")
-            text = f"{AGENT_SEPARATOR}\n\n{clean}" if clean else f"{AGENT_SEPARATOR}\n\n"
-        formatted_text = self.markdown_formatter.format(text, flush=flush)
-        html_tables = self.markdown_formatter.take_html_tables()
+            text = (
+                f"{AGENT_SEPARATOR}\n\n{clean}"
+                if clean else f"{AGENT_SEPARATOR}\n\n"
+            )
+        formatted_text, html_tables = self.response_phantoms.format_markdown(
+            text, flush=flush
+        )
         if formatted_text:
+            args = {
+                "text": formatted_text,
+                "html_tables": html_tables,
+                "is_tool": is_tool,
+                "is_response": True,
+                "mark_resp_start": mark_resp_start,
+            }
             sublime.set_timeout(
-                lambda ft=formatted_text, ht=html_tables, it=is_tool: self.chat_view.run_command(
-                    "term_chat_output_append",
-                    {"text": ft, "html_tables": ht, "is_tool": it},
-                ),
+                lambda: self.chat_view.run_command("term_chat_output_append", args),
                 0,
             )
+
+    def finalize_response(self):
+        """Flush buffered markdown tail and register the active response phantom."""
+        if not self.response_phantoms.has_active_response:
+            return
+        tail, tail_tables = self.response_phantoms.flush_markdown()
+        if tail:
+            self.chat_view.run_command("term_chat_output_append", {
+                "text": tail,
+                "html_tables": tail_tables,
+                "is_response": True,
+                "scroll": False,
+            })
+        self.response_phantoms.finalize()
 
     @staticmethod
     def get_view_session_id(view):
@@ -1836,6 +1842,7 @@ class ChatSession:
         self.loading_animation.stop()
         self.notice_phantom.clear()
         self.token_summary_phantom.clear()
+        self.response_phantoms.clear()
         self.model_phantom.set_running(False)
         self.model_phantom.clear()
         self.input_marker.clear()
@@ -1875,6 +1882,7 @@ class ChatSession:
         """Start animation and send to agent."""
         self.rewind_confirm_panel.clear()
         self.token_summary_phantom.clear()
+        self.finalize_response()
         if not self.agent_thread:
             self.chat_view.run_command("term_chat_output_append",
                 {"text": f"\n\n⚠️ Error: No agent CLI found.\n\n"})
@@ -1889,16 +1897,17 @@ class ChatSession:
         if s_id:
             self.chat_view.settings().set(CHAT_SESSION_ID, s_id)
         self.pending_response_separator = True
-        self._reset_markdown_formatter()
+        self.response_phantoms.reset_formatter()
         self.agent_thread.send(user_input)
 
     def steer(self, text, proceed_plan=False):
         """Send steering message to agent."""
         self.token_summary_phantom.clear()
+        self.finalize_response()
         if self.agent_thread:
             self.has_sent_message = True
             self.pending_response_separator = True
-            self._reset_markdown_formatter()
+            self.response_phantoms.reset_formatter()
             self.agent_thread.steer(text, proceed_plan=proceed_plan)
 
     def record_file_change(self, abs_path, rel_path, diff_text):
@@ -1912,6 +1921,7 @@ class ChatSession:
 
     def show_file_changes_artifact(self):
         """Append the collapsed file changes artifact for the finished turn."""
+        self.finalize_response()
         self.artifact.show()
         if self.has_sent_message and self.token_usage:
             self.token_summary_phantom.show(self.token_usage)
@@ -2092,7 +2102,7 @@ class ChatSession:
         self._redraw_prompt_highlights()
 
         self.artifact.truncate(cut_point)
-        self.table_phantoms.truncate(cut_point)
+        self.response_phantoms.truncate(cut_point)
         self.token_summary_phantom.clear()
 
 
@@ -2123,6 +2133,7 @@ class ChatSession:
         self.stop_loading()
         self.token_usage = None
         self.token_summary_phantom.clear()
+        self.finalize_response()
         self.clear_prompt_highlights()
         self.artifact.clear()
         self.session_allow_all = False
@@ -2145,6 +2156,7 @@ class ChatSession:
         self.stop_loading()
         self.token_usage = None
         self.token_summary_phantom.clear()
+        self.finalize_response()
         self.session_allow_all = False
         self.has_sent_message = False
         # Clear stale models and session_id from previous agent
@@ -2184,7 +2196,7 @@ class ChatSession:
             "sandbox_mode": self._get_sandbox_mode(settings, new_agent_provider),
         }
 
-        self._reset_markdown_formatter()
+        self.response_phantoms.reset_formatter()
         self.message_processor = BaseChatMessageProcessor.for_provider(new_agent_provider)(self)
 
         cwd = get_best_dir(self.chat_view)
@@ -2264,11 +2276,13 @@ class ChatSession:
                     "term_chat_output_append", {"text": "\n\n[reconnecting agent...]\n\n"}
                 )
 
-    def _replay_prompt(self, prompt_text, user_message_uuid=None):
+    def _replay_prompt(self, prompt_text, user_message_uuid=None, scroll=True):
         """Append a previously-submitted prompt with gutter highlight, as if the user had just sent it."""
         text = f"{PROMPT_PREFIX}{prompt_text}\n"
         pos_before = get_input_start(self.chat_view, 0) - 1
-        self.chat_view.run_command("term_chat_output_append", {"text": text})
+        self.chat_view.run_command(
+            "term_chat_output_append", {"text": text, "scroll": scroll}
+        )
         pos_after = get_input_start(self.chat_view, 0) - 1
         region_start = pos_before + len(PROMPT_PREFIX)
         region_end = pos_after - 1  # exclude trailing \n
@@ -2334,38 +2348,49 @@ class ChatSession:
     def _append_resume_history(self, agent, session_id, session_info):
         """Render resume banner and recent turns to the chat view. Pure display — no I/O."""
         import datetime
-        self.chat_view.settings().set(CHAT_AUTOSCROLL, True)
-        self.chat_view.settings().erase(CHAT_LAST_Y)
+        reset_autoscroll(self.chat_view)
 
-        self.chat_view.run_command("term_chat_output_append",
-            {"text": f"\n[Resuming session for {agent}]\n\n"})
+        self.chat_view.run_command(
+            "term_chat_output_append",
+            {"text": f"\n[Resuming session for {agent}]\n\n", "scroll": False},
+        )
 
         for turn in (session_info or {}).get("turns", []):
-            if turn.get("prompt"):
+            has_prompt = bool(turn.get("prompt"))
+            if has_prompt:
                 self._replay_prompt(
                     turn["prompt"],
                     user_message_uuid=turn.get("user_message_id"),
+                    scroll=False,
                 )
-                if turn.get("response"):
-                    self.chat_view.run_command(
-                        "term_chat_output_append", {"text": f"\n{AGENT_SEPARATOR}\n\n"}
-                    )
             if turn.get("response"):
-                formatter = self.markdown_formatter
-                response = formatter.format(
-                    turn["response"] + "\n\n\n", flush=True)
+                self.response_phantoms.reset_formatter()
+                prefix = f"\n{AGENT_SEPARATOR}\n\n" if has_prompt else ""
+                formatted, html_tables = self.response_phantoms.format_markdown(
+                    f"{prefix}{turn['response']}\n\n\n", flush=True
+                )
                 self.chat_view.run_command("term_chat_output_append", {
-                    "text": response,
-                    "html_tables": formatter.take_html_tables(),
+                    "text": formatted,
+                    "html_tables": html_tables,
+                    "is_response": True,
+                    "mark_resp_start": True,
+                    "scroll": False,
                 })
+                # Keep resumed history unfolded in raw mode so initial resume
+                # avoids heavy mdpopups/fold layout cost.
+                self.response_phantoms.finalize(raw_mode=True)
 
         if session_info and session_info.get("mtime"):
-            dt = datetime.datetime.fromtimestamp(session_info["mtime"]).strftime("%Y-%m-%d %H:%M")
-            self.chat_view.run_command("term_chat_output_append",
-                {"text": f"\n■ ResumeConversation ({session_id[:8]} : {dt})\n\n"})
+            dt = datetime.datetime.fromtimestamp(
+                session_info["mtime"]
+            ).strftime("%Y-%m-%d %H:%M")
+            label = f"{session_id[:8]} : {dt}"
         else:
-            self.chat_view.run_command("term_chat_output_append",
-                {"text": f"\n■ ResumeConversation ({session_id[:8]})\n\n"})
+            label = session_id[:8]
+        self.chat_view.run_command(
+            "term_chat_output_append",
+            {"text": f"\n■ ResumeConversation ({label})\n\n"},
+        )
 
     def update_plan_mode(self, plan_mode):
         """Update the plan mode for the current session."""
@@ -2568,6 +2593,8 @@ class TermChatSendInputCommand(sublime_plugin.TextCommand):
         if not user_input:
             return
 
+        session.finalize_response()
+
         if sublime.platform() == "osx":
             sublime.status_message("Sending... (Cmd+Esc to stop)")
         else:
@@ -2643,6 +2670,14 @@ class TermChatHistoryDownCommand(sublime_plugin.TextCommand):
         self.view.sel().add(sublime.Region(self.view.size()))
         self.view.show(self.view.size())
 
+
+class TermChatTogglePreviewCommand(sublime_plugin.TextCommand):
+    """Toggle Markdown preview/raw mode for the response in viewport or at cursor."""
+
+    def run(self, edit, scope="auto"):
+        session = chatview_sessions.get(self.view.id())
+        if session:
+            session.response_phantoms.toggle(scope)
 
 
 class ChatViewListener(sublime_plugin.EventListener):
@@ -3006,61 +3041,32 @@ class TermChatRewindTruncateCommand(sublime_plugin.TextCommand):
 
 class TermChatOutputAppendCommand(sublime_plugin.TextCommand):
 
-    def _should_follow(self):
-        """Determine if streaming output should auto-scroll the viewport."""
-        _, y = self.view.viewport_position()
-        last_y = self.view.settings().get(CHAT_LAST_Y)
-        autoscroll = self.view.settings().get(CHAT_AUTOSCROLL, True)
-
-        # 1. Upward motion detection: user actively scrolling up disengages follow.
-        # A small threshold (~3px) filters layout jitter
-        scroll_up_threshold = 3.0
-        if last_y is not None and (y < last_y - scroll_up_threshold):
-            self.view.settings().set(CHAT_AUTOSCROLL, False)
-            return False
-
-        # 2. If detached, re-engage only when user scrolls back to the bottom
-        if not autoscroll and self.view.visible_region().end() >= self.view.size():
-            self.view.settings().set(CHAT_AUTOSCROLL, True)
-            return True
-
-        return autoscroll
-
-    def _update_scroll(self, follow):
-        """Update viewport position and track y coordinate for direction sensing."""
-        if follow:
-            self.view.show(self.view.size())
-            sublime.set_timeout(
-                lambda: self.view.settings().set(
-                    CHAT_LAST_Y, self.view.viewport_position()[1]
-                ),
-                0,
-            )
-        else:
-            _, y = self.view.viewport_position()
-            self.view.settings().set(CHAT_LAST_Y, y)
-
-    def run(self, edit, text, html_tables=None, is_tool=False):
-        follow = self._should_follow()
-
+    def _append(
+        self,
+        edit,
+        session,
+        text,
+        html_tables=None,
+        is_tool=False,
+        mark_resp_start=False,
+    ):
         insert_at = get_input_start(self.view, 0) - 1
         inserted = self.view.insert(edit, insert_at, text)
         # The anchor region shifts with the insert; re-set to keep the
         # settings value in sync (and re-anchor if the anchor was missing).
         set_input_start(self.view, insert_at + inserted + 1)
-        if html_tables:
-            session = chatview_sessions.get(self.view.id())
-            if session:
-                for table in html_tables:
-                    start = insert_at + table["start"]
-                    end = insert_at + table["end"]
-                    session.table_phantoms.add(
-                        sublime.Region(start, end), table["html"])
+        if session:
+            session.response_phantoms.on_output_appended(
+                insert_at,
+                text,
+                html_tables=html_tables,
+                mark_resp_start=mark_resp_start,
+            )
 
         settings = sublime.load_settings(f"{PACKAGE_NAME}.sublime-settings")
         diff_folds = extract_diff_fold_ranges(
             text,
-            settings.get("diff_fold_limit", 15),
+            settings.get("diff_fold_limit", 200),
             preview_lines=settings.get("diff_preview_lines", 5),
         )
         for start, end in diff_folds:
@@ -3069,7 +3075,39 @@ class TermChatOutputAppendCommand(sublime_plugin.TextCommand):
 
         if not is_tool:
             quick_popup_manager.append(self.view.id(), text)
-        self._update_scroll(follow)
+
+    def run(
+        self,
+        edit,
+        text,
+        html_tables=None,
+        is_tool=False,
+        is_response=False,
+        mark_resp_start=False,
+        scroll=True,
+    ):
+        follow = should_autoscroll(self.view) if scroll else False
+        session = chatview_sessions.get(self.view.id())
+        if (
+            not is_response
+            and session
+            and session.response_phantoms.has_active_response
+        ):
+            tail, tail_tables = session.response_phantoms.flush_markdown()
+            if tail:
+                self._append(edit, session, tail, html_tables=tail_tables)
+            session.response_phantoms.finalize()
+
+        self._append(
+            edit,
+            session,
+            text,
+            html_tables=html_tables,
+            is_tool=is_tool,
+            mark_resp_start=mark_resp_start,
+        )
+        if scroll:
+            update_autoscroll(self.view, follow)
 
 
 class TermChatInputPromptCommand(sublime_plugin.TextCommand):
@@ -3097,8 +3135,7 @@ class TermChatInputPromptCommand(sublime_plugin.TextCommand):
         self.view.sel().add(sublime.Region(end))
 
         # Reset autoscroll tracker so new turn follows from bottom
-        self.view.settings().set(CHAT_AUTOSCROLL, True)
-        self.view.settings().erase(CHAT_LAST_Y)
+        reset_autoscroll(self.view)
 
         if session:
             session.input_marker.update()
@@ -3560,11 +3597,11 @@ class TermChatInterruptCommand(sublime_plugin.WindowCommand):
                 )
                 session.model_phantom.set_stopping(True)
                 sublime.set_timeout(
-                    lambda: session.chat_view.run_command(
+                    lambda target=session: target.chat_view.run_command(
                         "term_chat_output_append",
-                        {"text": "\n■ Conversation interrupted\n"}
+                        {"text": "\n■ Conversation interrupted\n"},
                     ),
-                    1000
+                    1000,
                 )
                 sublime.status_message("Interrupting agent")
                 LOG.info(f"Interrupt conversation for view {session.chat_view.id()}")
