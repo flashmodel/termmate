@@ -344,14 +344,16 @@ class PreprocessResponseMarkdownTests(unittest.TestCase):
         self.assertNotIn("arg1", out_tight)
         self.assertNotIn("arg2", out_tight)
 
-    def test_non_consecutive_tool_calls_preserve_blank_line_spacing(self):
+    def test_blank_separated_tool_calls_merge_into_single_group(self):
         md = "⏺ Read a.py\n\n⏺ Read b.py\n\n⏺ Read c.py\n"
         out = preprocess_response_markdown(md)
-        self.assertEqual(out.count('<div class="chat-tool-group">'), 3)
-        self.assertEqual(out.count('<div class="chat-tool-sep">&nbsp;</div>'), 2)
+        self.assertEqual(out.count('<div class="chat-tool-group">'), 1)
+        self.assertEqual(out.count('<div class="chat-tool-line">'), 3)
+        self.assertNotIn("chat-tool-sep", out)
 
         with_omitted = (
-            "⏺ Edit a.py\n"
+            "⏺ Read a.py\n\n"
+            "⏺ Edit a.py#L10\n"
             "  ````diff\n"
             "  -old\n"
             "  +new\n"
@@ -361,10 +363,9 @@ class PreprocessResponseMarkdownTests(unittest.TestCase):
             "⏺ Read b.py\n"
         )
         out_omitted = preprocess_response_markdown(with_omitted)
-        self.assertEqual(out_omitted.count('<div class="chat-tool-group">'), 3)
-        self.assertEqual(
-            out_omitted.count('<div class="chat-tool-sep">&nbsp;</div>'), 2
-        )
+        self.assertEqual(out_omitted.count('<div class="chat-tool-group">'), 1)
+        self.assertEqual(out_omitted.count('<div class="chat-tool-line">'), 4)
+        self.assertNotIn("chat-tool-sep", out_omitted)
         self.assertNotIn("-old", out_omitted)
         self.assertNotIn("M file.py", out_omitted)
 

@@ -965,19 +965,13 @@ def preprocess_response_markdown(text, max_width=100):
     fence_len = 0
     in_diff_block = False
     after_tool_line = False
-    saw_blank_after_tool = False
 
     for idx, line in enumerate(lines):
         stripped = line.strip()
 
         if not in_code_block:
-            if after_tool_line:
-                if stripped == "":
-                    saw_blank_after_tool = True
-                    continue
-                if line.startswith("    "):
-                    saw_blank_after_tool = False
-                    continue
+            if after_tool_line and (stripped == "" or line.startswith("    ")):
+                continue
 
             fence = _parse_fence_open(stripped)
             if fence is not None:
@@ -987,12 +981,8 @@ def preprocess_response_markdown(text, max_width=100):
                 lang = info.split(None, 1)[0].lower() if info else ""
                 if lang == "diff":
                     in_diff_block = True
-                    # An omitted diff belongs to the preceding tool call; only
-                    # blanks after the diff closes separate the next tool call.
-                    saw_blank_after_tool = False
                     continue
                 after_tool_line = False
-                saw_blank_after_tool = False
                 _flush_tool_group(output, tool_group)
                 output.append(line)
                 continue
@@ -1016,19 +1006,14 @@ def preprocess_response_markdown(text, max_width=100):
 
         if stripped.startswith('|') and '|' in stripped[1:]:
             after_tool_line = False
-            saw_blank_after_tool = False
             _flush_tool_group(output, tool_group)
             table_buffer.append(line)
         elif stripped.startswith("⏺"):
             _flush_table_buffer(output, table_buffer, formatter)
-            if tool_group and saw_blank_after_tool:
-                _flush_tool_group(output, tool_group)
             tool_group.append(_render_tool_line_html(stripped))
             after_tool_line = True
-            saw_blank_after_tool = False
         else:
             after_tool_line = False
-            saw_blank_after_tool = False
             _flush_tool_group(output, tool_group)
             _flush_table_buffer(output, table_buffer, formatter)
             output.append(render_inline_math(line))

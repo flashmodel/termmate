@@ -498,6 +498,7 @@ class ClaudeMessageProcessor(BaseChatMessageProcessor):
                         text_content += block.text
 
                     elif isinstance(block, dict) and block.get("type") == "tool_use":
+                        need_newline = True
                         if text_content:
                             trailing = len(text_content) - len(text_content.rstrip("\n"))
                             if trailing == 0:
@@ -506,8 +507,6 @@ class ClaudeMessageProcessor(BaseChatMessageProcessor):
                             self.append_content(text_content)
                             text_content = ""
                             need_newline = (trailing < 2)
-                        else:
-                            need_newline = False
 
                         if block.get("name") in ("Edit", "Write"):
                             pass  # defer to tool_use_result
