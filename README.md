@@ -15,7 +15,7 @@ See TermMate agentic coding features — **[live demo here →](https://termmate
 TermMate's main agentic features include:
 
 - **autonomous coding workflow** - let agents explore your codebase, run commands, edit files, and complete tasks directly in Sublime Text.
-- **editor-native chat** - a REPL-inspired chat view for planning tasks, tool execution, approving agent actions, and reviewing changes. It also supports inline LaTeX math.
+- **editor-native chat** - a REPL-inspired chat view for planning tasks, tool execution, approving agent actions, and reviewing changes. It also supports formatted Markdown preview and inline LaTeX math.
 - **workspace awareness** - reference files, line ranges, selections, and multi-level directory paths with cascading smart `@` completion and sidebar actions.
 - **multi-tab chat thread** - run multiple independent conversations in parallel tabs (e.g. Main Chat and Task Threads) with isolated agent states.
 - **session management** - start fresh, resume previous conversations, or rewind and branch from earlier prompt.
@@ -150,11 +150,15 @@ Run multiple independent agent sessions concurrently in Sublime Text tabs, compl
   - **Editor Context Menu**: Right-click in the editor → **TermMate** → **New Chat Thread**.
   - **Command Palette**: `TermMate: New Chat Thread` (prompts for an optional task title).
 
-**5. Quick Message**
+**5. Markdown Preview for Agent Response**
+
+Render completed agent responses inline as formatted Markdown previews (headings, lists, tables, code blocks and links) while keeping the raw Markdown intact. By default, responses stay in raw Markdown and can be toggled on demand via the `◫` / `‹›` button on each response; set `auto_preview_agent_message` to `true` to render preview automatically.
+
+**6. Quick Message**
 
 Run `TermMate: Quick Message` from the command palette to compose and send a message directly from the current tab. If text is selected, TermMate automatically includes its file and line range as context. The message is sent to the existing chat, or a new chat is started if needed.
 
-**6. Split Chat Window**
+**7. Split Chat Window**
 
 You can use the command palette (`TermMate: Split Chat Window`) or right-click the chat view tab and select **TermMate: Split Chat Window** to split the editor layout and place the chat view into its own dedicated pane. By default, this pane is isolated so opening other files will not overwrite the chat view. This isolation behavior can be configured via the `dedicated_chat_pane` setting.
 
@@ -362,6 +366,8 @@ These settings can be added or changed in `Preferences → Package Settings → 
 
 | Setting | Description | Values / default |
 | :--- | :--- | :--- |
+| `auto_preview_agent_message` | Automatically renders agent responses as formatted Markdown preview | `true` or `false`; default: `false` |
+| `show_preview_toolbar` | Shows a full `raw | preview` toolbar above each response instead of subtle icon toggles | `true` or `false`; default: `false` |
 | `table_style` | Controls how Markdown tables are rendered in the Chat | `"bordered"`, `"markdown"`, or `"html"`; default: `"html"` |
 | `diff_fold_limit` | Automatically folds a diff when it contains more than this many diff lines  | default: `200` (to show complete diff much as possible); set to `0` to keep all diffs expanded |
 | `dedicated_chat_pane` | Keeps the Chat tab in a dedicated pane so files opened elsewhere do not replace it. | `true` or `false`; default: `true` |
