@@ -1578,11 +1578,20 @@ class AntigravityMessageProcessor(BaseChatMessageProcessor):
     @classmethod
     def _is_user_artifact(cls, block):
         name = block.get("name") or ""
-        if name not in ("write_to_file", "replace_file_content", "multi_replace_file_content"):
+        if name not in (
+            "write_to_file", "write_file",
+            "replace_file_content", "edit_file",
+            "multi_replace_file_content",
+        ):
             return False
         params = block.get("parameters") or {}
         metadata = params.get("ArtifactMetadata") or {}
-        target = params.get("TargetFile") or params.get("path") or ""
+        target = (
+            params.get("TargetFile")
+            or params.get("Path")
+            or params.get("path")
+            or ""
+        )
         basename = os.path.basename(target).lower() if target else ""
         if basename in cls.USER_ARTIFACT_SPECS:
             return True
@@ -1760,7 +1769,12 @@ class AntigravityMessageProcessor(BaseChatMessageProcessor):
 
             if self._is_user_artifact(content_data):
                 params = content_data.get("parameters") or {}
-                target = params.get("TargetFile") or params.get("path") or ""
+                target = (
+                    params.get("TargetFile")
+                    or params.get("Path")
+                    or params.get("path")
+                    or ""
+                )
                 code_fallback = params.get("CodeContent") or params.get("ReplacementContent")
                 self._sync_user_artifacts(hint_path=target, content_fallback=code_fallback)
             self._record_tool_file_change(content_data)
@@ -1857,7 +1871,12 @@ class AntigravityMessageProcessor(BaseChatMessageProcessor):
 
         if self._is_user_artifact(block):
             params = block.get("parameters") or {}
-            target = params.get("TargetFile") or params.get("path") or "artifact.md"
+            target = (
+                params.get("TargetFile")
+                or params.get("Path")
+                or params.get("path")
+                or "artifact.md"
+            )
             name = os.path.basename(target) or "artifact.md"
             metadata = params.get("ArtifactMetadata") or {}
             summary = metadata.get("Summary")
@@ -1965,8 +1984,15 @@ class AntigravityMessageProcessor(BaseChatMessageProcessor):
                 start_line = params.get("StartLine")
                 diff_text = _make_edit_diff(old_str, new_str, rel_p, start_line)
                 self.session.record_file_change(abs_p, rel_p, diff_text)
-        elif name in ("multi_replace_file_content", "sed_file"):
-            target = params.get("TargetFile") or params.get("path") or ""
+        elif name in (
+            "multi_replace_file_content", "sed_file", "edit_file", "write_file"
+        ):
+            target = (
+                params.get("TargetFile")
+                or params.get("Path")
+                or params.get("path")
+                or ""
+            )
             if target:
                 abs_p, rel_p = _resolve_rel_path(target, cwd)
                 self.session.record_file_change(abs_p, rel_p, None)
