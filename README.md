@@ -36,56 +36,21 @@ If the following agent is already installed and authenticated, **skip this step*
 
 Otherwise, install directly within Sublime Text via the Command Palette (`TermMate: Install Agent`), which sets up the selected CLI (`~/.local/bin` on macOS/Linux, `%APPDATA%\npm` on Windows).
 
-Alternatively, you can also manually install an agent from your terminal:
+Or install the agent manually in your terminal:
 
-```shell
-# Claude Code
-curl -fsSL https://claude.ai/install.sh | bash
-
-# Codex (macOS/Linux)
-curl -fsSL https://chatgpt.com/codex/install.sh | sh
-# Codex (Windows PowerShell)
-powershell -ExecutionPolicy ByPass -c "irm https://chatgpt.com/codex/install.ps1 | iex"
-
-# Google Antigravity (macOS/Linux)
-curl -fsSL https://antigravity.google/cli/install.sh | bash
-# Google Antigravity (Windows PowerShell)
-powershell -ExecutionPolicy ByPass -c "irm https://antigravity.google/cli/install.ps1 | iex"
-
-# OpenCode (macOS/Linux)
-curl -fsSL https://opencode.ai/install | bash
-# OpenCode (Windows)
-npm install -g opencode-ai
-
-# Pi Agent
-curl -fsSL https://pi.dev/install.sh | sh
-```
+| Agent | Manual Install (macOS/Linux · Windows) | Auth |
+| :--- | :--- | :--- |
+| [Claude Code](https://code.claude.com/docs/en/setup) | `curl -fsSL https://claude.ai/install.sh \| bash`<br>`irm https://claude.ai/install.ps1 \| iex` | `claude`<br>↳ `/login` |
+| [Codex](https://github.com/openai/codex#installing-and-running-codex-cli) | `curl -fsSL https://chatgpt.com/codex/install.sh \| sh`<br>`irm https://chatgpt.com/codex/install.ps1 \| iex` | `codex login` |
+| [Google Antigravity](https://antigravity.google/docs/getting-started) | `curl -fsSL https://antigravity.google/cli/install.sh \| bash`<br>`irm https://antigravity.google/cli/install.ps1 \| iex` | `agy`<br>↳ `/login` |
+| [OpenCode](https://opencode.ai/docs#install) | `curl -fsSL https://opencode.ai/install \| bash`<br>`npm install -g opencode-ai` | `opencode`<br>↳ `/connect` |
+| [Pi Agent](https://pi.dev/docs/latest) | `curl -fsSL https://pi.dev/install.sh \| sh`<br>`irm https://pi.dev/install.ps1 \| iex` | `pi`<br>↳ `/login` |
 
 > **Note:** TermMate automatically detects CLI installation paths across multiple environments, including **Homebrew**, **npm-global**, **Yarn**, and common local binary directories. You typically don't need to manually configure environment variables or search paths.
 
-
 ### 3. Authentication
 
-Authenticate the agents via your terminal, or skip the CLI login by setting API keys directly in TermMate's settings — see [Custom Environment Variables](#custom-environment-variables).
-
-```bash
-# Claude Code
-/login
-
-# Codex
-codex login
-
-# Google Antigravity
-agy
-
-# OpenCode
-/connect
-
-# Pi Agent
-/login
-```
-
-Alternatively, you can use `env` settings to skip the CLI login. Open the settings file via **Preferences → Package Settings → TermMate → Settings** and add env:
+Authenticate your chosen agent in the terminal using the **Auth** command listed above, or skip CLI login by setting API keys via `env` in **Preferences → Package Settings → TermMate → Settings** (see [Custom Environment Variables](#custom-environment-variables)):
 
 ```json
 {
