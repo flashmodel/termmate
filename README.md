@@ -40,11 +40,11 @@ Or install the agent manually in your terminal:
 
 | Agent | Manual Install (macOS/Linux · Windows) | Auth |
 | :--- | :--- | :--- |
-| [Claude Code](https://code.claude.com/docs/en/setup) | `curl -fsSL https://claude.ai/install.sh \| bash`<br>`irm https://claude.ai/install.ps1 \| iex` | `claude`<br>↳ `/login` |
+| [ClaudeCode](https://code.claude.com/docs/en/setup) | `curl -fsSL https://claude.ai/install.sh \| bash`<br>`irm https://claude.ai/install.ps1 \| iex` | `claude`<br>↳ `/login` |
 | [Codex](https://github.com/openai/codex#installing-and-running-codex-cli) | `curl -fsSL https://chatgpt.com/codex/install.sh \| sh`<br>`irm https://chatgpt.com/codex/install.ps1 \| iex` | `codex login` |
-| [Google Antigravity](https://antigravity.google/docs/getting-started) | `curl -fsSL https://antigravity.google/cli/install.sh \| bash`<br>`irm https://antigravity.google/cli/install.ps1 \| iex` | `agy`<br>↳ `/login` |
+| [Antigravity](https://antigravity.google/docs/getting-started) | `curl -fsSL https://antigravity.google/cli/install.sh \| bash`<br>`irm https://antigravity.google/cli/install.ps1 \| iex` | `agy`<br>↳ `/login` |
 | [OpenCode](https://opencode.ai/docs#install) | `curl -fsSL https://opencode.ai/install \| bash`<br>`npm install -g opencode-ai` | `opencode`<br>↳ `/connect` |
-| [Pi Agent](https://pi.dev/docs/latest) | `curl -fsSL https://pi.dev/install.sh \| sh`<br>`irm https://pi.dev/install.ps1 \| iex` | `pi`<br>↳ `/login` |
+| [Pi](https://pi.dev/docs/latest) | `curl -fsSL https://pi.dev/install.sh \| sh`<br>`irm https://pi.dev/install.ps1 \| iex` | `pi`<br>↳ `/login` |
 
 > **Note:** TermMate automatically detects CLI installation paths across multiple environments, including **Homebrew**, **npm-global**, **Yarn**, and common local binary directories. You typically don't need to manually configure environment variables or search paths.
 
@@ -104,11 +104,11 @@ For sublime projects with multi-folder open in the same workspace, TermMate keep
 
 **4. Multi-Tab Chat Thread (Parallel Conversations)**
 
-Run multiple independent agent sessions concurrently in Sublime Text tabs, complete with real-time status tracking and seamless switching:
+Run multiple independent agent sessions concurrently in Sublime Text tabs, each running in its own isolated environment:
 
 - **Main Chat vs Task Threads**:
-  - **Main Chat (`Chat View`)**: The primary conversation for global project architecture and ongoing development.
-  - **Task Threads (`TermChat`)**: Dedicated tabs for isolated tasks. Each thread runs in its own subprocess with its own history, plan mode, and approve mode.
+  - **Main Chat (`Chat View`)**: The primary foreground conversation for active development.
+  - **Task Threads (`TermChat`)**: Dedicated tabs for isolated tasks, each with its own model and approve mode.
 
 - **To Start a New Thread**:
   - **Sidebar Context Menu**: Right-click a folder in the sidebar → **TermMate** → **New Chat Thread Here** to target that directory.
