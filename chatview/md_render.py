@@ -1368,3 +1368,66 @@ def render_ordered_lists_as_html(html_text):
     parser.feed(html_text)
     parser.close()
     return parser.get_html()
+
+
+class _HtmlTagBalancer(HTMLParser):
+    """Balance HTML tags so body markup cannot corrupt outer preview containers."""
+
+    _VOID_TAGS = frozenset({
+        'area', 'base', 'br', 'col', 'embed', 'hr', 'img',
+        'input', 'link', 'meta', 'param', 'source', 'track', 'wbr',
+    })
+
+    def __init__(self):
+        super().__init__(convert_charrefs=False)
+        self._out = []
+        self._stack = []
+
+    def _close_until(self, target):
+        while self._stack:
+            top = self._stack.pop()
+            self._out.append(f'</{top}>')
+            if top == target:
+                break
+
+    def handle_starttag(self, tag, attrs):
+        lower = tag.lower()
+        if lower == 'a' and 'a' in self._stack:
+            self._close_until('a')
+        if lower not in self._VOID_TAGS:
+            self._stack.append(lower)
+        self._out.append(self.get_starttag_text() or f'<{tag}>')
+
+    def handle_startendtag(self, tag, attrs):
+        self._out.append(self.get_starttag_text() or f'<{tag} />')
+
+    def handle_endtag(self, tag):
+        lower = tag.lower()
+        if lower in self._stack:
+            self._close_until(lower)
+
+    def handle_data(self, data):
+        self._out.append(data)
+
+    def handle_entityref(self, name):
+        self._out.append(f'&{name};')
+
+    def handle_charref(self, name):
+        self._out.append(f'&#{name};')
+
+    def handle_comment(self, data):
+        self._out.append(f'<!--{data}-->')
+
+    def close(self):
+        super().close()
+        self._close_until(None)
+
+
+def balance_html_tags(html_text):
+    """Ensure HTML tags are balanced so stray/unclosed tags stay inside body."""
+    if not html_text or '<' not in html_text:
+        return html_text
+    parser = _HtmlTagBalancer()
+    parser.feed(html_text)
+    parser.close()
+    return ''.join(parser._out)

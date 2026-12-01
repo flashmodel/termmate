@@ -11,6 +11,7 @@ import sublime
 from .md_render import (
     FOLD_TERMINATOR,
     MarkdownFormatter,
+    balance_html_tags,
     preprocess_response_markdown,
     render_ordered_lists_as_html,
     strip_list_separators,
@@ -1365,7 +1366,9 @@ class PreviewPhantomView(_BasePhantomView):
             try:
                 candidate = mdpopups.md2html(self.view, processed_md)
                 if isinstance(candidate, str):
-                    body_html = render_ordered_lists_as_html(candidate)
+                    body_html = balance_html_tags(
+                        render_ordered_lists_as_html(candidate)
+                    )
             except Exception as e:
                 LOG.error(f"Error rendering preview via mdpopups.md2html: {e}")
         if body_html is None:
