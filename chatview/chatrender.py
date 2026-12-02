@@ -1907,38 +1907,48 @@ class ResponsePhantomManager:
         pos = self.input_start_fn(self.view, -1)
         return pos + 1 if isinstance(pos, int) and pos >= 0 else None
 
+    def _resolve_target(self, active, point=None, input_start=None):
+        """Return (key, is_top) for visible cursor target or viewport overlap."""
+        target = (
+            self._resolve_visible_cursor_target(active, point, input_start)
+            if self.is_point_in_viewport(point)
+            else None
+        )
+        return target if target is not None else self.viewport_target()
+
     def toggle(self, scope="auto"):
         """Toggle all responses or the response at cursor/viewport."""
-        if scope == "all":
-            return self.toggle_all()
-        sel = self.view.sel()
+        sel = self.view.sel() if self._is_view_valid() else None
         point = sel[0].begin() if sel else None
-        return self.toggle_auto(point, self._input_editable_start())
+        input_start = self._input_editable_start()
+        if scope == "all":
+            return self.toggle_all(point, input_start)
+        return self.toggle_auto(point, input_start)
 
     def toggle_auto(self, point=None, input_start=None):
         """Toggle the response at cursor (if visible) or with largest viewport overlap."""
         active = self._active_entries()
         if not active:
             return False
-        target = (
-            self._resolve_visible_cursor_target(active, point, input_start)
-            if self.is_point_in_viewport(point)
-            else None
-        )
-        if target is None:
-            target = self.viewport_target()
+        target = self._resolve_target(active, point, input_start)
         if target is None:
             return False
         self.toggle_entry(target[0], is_top=target[1])
         return True
 
-    def toggle_all(self):
+    def toggle_all(self, point=None, input_start=None):
         """Toggle all active response entries between raw and preview mode."""
         if not self.is_available or not self._is_view_valid():
             return 0
         active = self._active_entries()
         if not active:
             return 0
+        anchor = self._resolve_target(active, point, input_start)
+        pre_screen_y = None
+        if anchor is not None:
+            anchor_reg = self._entry_region(anchor[0])
+            if anchor_reg is not None:
+                pre_screen_y = self._scroll_anchor.capture(anchor_reg, anchor[1])
         target_raw = not any(entry["raw_mode"] for _, entry, _ in active)
         toggled = 0
         for _, entry, reg in active:
@@ -1950,6 +1960,19 @@ class ResponsePhantomManager:
             self._apply_fold_state(reg, target_raw)
             self._render_entry(entry, reg)
             toggled += 1
+        if toggled and anchor is not None:
+            anchor_key, is_top = anchor
+            anchor_entry = self._entries.get(anchor_key)
+            if anchor_entry is not None:
+                anchor_entry["generation"] += 1
+                gen = anchor_entry["generation"]
+                delay = 0 if target_raw else self._PREVIEW_SETTLE_DELAY_MS
+                sublime.set_timeout(
+                    lambda: self._finish_toggle(
+                        anchor_key, gen, is_top, pre_screen_y
+                    ),
+                    delay,
+                )
         return toggled
 
     def toggle_entry(self, key, is_top=True):
