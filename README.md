@@ -156,6 +156,22 @@ Use `TermMate: Agent` to swap between Claude, Codex, Antigravity, OpenCode, and 
 
 Use `TermMate: Model` to pick a specific LLM model per agent (e.g. `claude-opus-4-5` vs `claude-sonnet-4-5`). For models supporting thinking or reasoning, TermMate will prompt you to select the effort level (or adjust it via `TermMate: Reasoning Effort`).
 
+## Session Management: Clear, Resume & Rewind
+
+**1. Clear Session**
+
+To reset the current conversation history and start a completely fresh context, open the command palette and run **`TermMate: Clear Session`**. This will reload the agent and clear its memory for the current workspace.
+
+**2. Resume Previous Conversation**
+
+Run **`TermMate: Resume Session`** from the command palette to continue a past conversation. A quick panel lists previous sessions for the current workspace, each showing a short summary and timestamp. Sessions are filtered by the current workspace folder, listing only conversations relevant to your active project. Select one and the agent picks up exactly where it left off.
+
+**3. Rewind Conversation**
+
+Hover over any gutter dot or click the `↩` button that appears at the prompt line to rewind the conversation to that point. A confirmation panel lets you confirm or cancel before the rewind takes effect.
+
+When confirmed, TermMate forks the session at the selected prompt, removes all subsequent messages from the chat view - letting you explore a different direction without losing the original context.
+
 ## Artifacts
 
 TermMate artifact panel tracks generated files, diffs, and structured documents produced by agents, presenting them as interactive artifacts right inside the chat view.
@@ -180,22 +196,6 @@ For Google Antigravity, planning documents and execution summaries are tracked a
 - Walkthrough (`walkthrough.md`): Post-task summary of modified files and verification results.
 
 Double-Click any artifact link in chat to open it in Sublime Text. Documents are preserved in the session directory (`~/.gemini/antigravity-cli/brain/`).
-
-## Session Management: Clear, Resume & Rewind
-
-**1. Clear Session**
-
-To reset the current conversation history and start a completely fresh context, open the command palette and run **`TermMate: Clear Session`**. This will reload the agent and clear its memory for the current workspace.
-
-**2. Resume Previous Conversation**
-
-Run **`TermMate: Resume Session`** from the command palette to continue a past conversation. A quick panel lists previous sessions for the current workspace, each showing a short summary and timestamp. Sessions are filtered by the current workspace folder, listing only conversations relevant to your active project. Select one and the agent picks up exactly where it left off.
-
-**3. Rewind Conversation**
-
-Hover over any gutter dot or click the `↩` button that appears at the prompt line to rewind the conversation to that point. A confirmation panel lets you confirm or cancel before the rewind takes effect.
-
-When confirmed, TermMate forks the session at the selected prompt, removes all subsequent messages from the chat view - letting you explore a different direction without losing the original context.
 
 ## Shortcuts & Commands
 
