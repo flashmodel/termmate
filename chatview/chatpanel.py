@@ -64,6 +64,82 @@ class NoticePhantom:
         self.phantom_set.update([])
 
 
+class StartupPhantom:
+    """Renders subtle inline startup actions at the end of the welcome line."""
+
+    def __init__(self, view, window):
+        self.view = view
+        self.window = window
+        self.phantom_set = sublime.PhantomSet(view, "chatview_startup")
+        self.anchor_point = None
+
+    def show(self, anchor_point):
+        """Display the inline startup phantom anchored at anchor_point."""
+        self.anchor_point = max(0, int(anchor_point))
+        self.update()
+
+    def update(self):
+        """Render or redraw the phantom at its anchor point."""
+        if not self.view or not self.view.is_valid():
+            return
+        if self.anchor_point is None:
+            self.phantom_set.update([])
+            return
+        point = min(self.anchor_point, self.view.size())
+        region = sublime.Region(point, point)
+        self.phantom_set.update([
+            sublime.Phantom(
+                region,
+                self._render_html(),
+                sublime.LAYOUT_INLINE,
+                self._on_navigate,
+            )
+        ])
+
+    def clear(self):
+        """Remove the startup phantom."""
+        self.anchor_point = None
+        if not self.view or not self.view.is_valid():
+            return
+        self.phantom_set.update([])
+
+    def _on_navigate(self, href):
+        """Dispatch actions clicked inside the startup phantom."""
+        if not self.view or not self.view.is_valid():
+            return
+        window = self.view.window() or self.window
+        if not window:
+            return
+        if href == "resume":
+            window.focus_view(self.view)
+            window.run_command(
+                "term_chat_resume_session",
+                {"view_id": self.view.id()},
+            )
+
+    def _render_html(self):
+        """Render understated inline minihtml for startup actions."""
+        resume_link = (
+            '<a href="resume" class="startup-link" '
+            'title="Resume a previous session for this workspace">'
+            "resume session</a>"
+        )
+        return f"""
+        <body id="chatview-startup" style="margin:0;padding:0;">
+            <style>
+                .startup-hint {{
+                    color: var(--foreground);
+                }}
+                .startup-link {{
+                    color: color(var(--cyanish) alpha(0.82));
+                    text-decoration: underline;
+                }}
+            </style>
+            <span class="startup-hint">or {resume_link}.</span>
+        </body>
+        """
+
+
 class StatusHint:
     """Renders the inline stop-status control shown in the model panel."""
 

@@ -25,8 +25,8 @@ from .chatprocessor import (
     OpenCodeMessageProcessor, AntigravityMessageProcessor,
 )
 from .chatpanel import (
-    LoadingAnimation, NoticePhantom, RewindConfirmPanel, StatusHint,
-    TokenSummaryPhantom,
+    LoadingAnimation, NoticePhantom, RewindConfirmPanel,
+    StartupPhantom, StatusHint, TokenSummaryPhantom,
 )
 
 from .chatrender import (
@@ -1472,6 +1472,10 @@ class ChatSession:
             self.chat_view,
             lambda: get_input_start(self.chat_view),
         )
+        self.startup_phantom = StartupPhantom(
+            self.chat_view,
+            self.window,
+        )
         self.token_usage = None
         self.token_summary_phantom = TokenSummaryPhantom(
             self.chat_view,
@@ -1841,6 +1845,7 @@ class ChatSession:
         quick_popup_manager.close(self.chat_view.id())
         self.loading_animation.stop()
         self.notice_phantom.clear()
+        self.startup_phantom.clear()
         self.token_summary_phantom.clear()
         self.response_phantoms.clear()
         self.model_phantom.set_running(False)
@@ -1880,6 +1885,7 @@ class ChatSession:
 
     def send_input(self, user_input, region=None):
         """Start animation and send to agent."""
+        self.startup_phantom.clear()
         self.rewind_confirm_panel.clear()
         self.token_summary_phantom.clear()
         self.finalize_response()
@@ -2222,6 +2228,9 @@ class ChatSession:
         else:
             old_session_id = None
 
+        if old_session_id:
+            self.startup_phantom.clear()
+
         current_agent_provider = self.get_setting(CHAT_AGENT, "claude")
 
         if self.agent_thread:
@@ -2435,7 +2444,11 @@ def _create_chat_view_and_session(
     chat_view.settings().set(CHAT_THREAD_LABEL, role.value)
 
     shortcut = "Command+Enter" if sublime.platform() == "osx" else "Ctrl+Enter"
-    welcome_text = "\nType your message and press %s to send.\n" % shortcut
+    show_resume_hint = not (initial_msg and send_immediate)
+    if show_resume_hint:
+        welcome_text = "\nType your message and press %s to send \n" % shortcut
+    else:
+        welcome_text = "\nType your message and press %s to send.\n" % shortcut
 
     chat_view.run_command("append", {"characters": f"Starting {PACKAGE_NAME} agent\n"})
 
@@ -2450,12 +2463,15 @@ def _create_chat_view_and_session(
         chat_view.run_command("append", {"characters": f"cwd: {resolved_cwd}\n"})
 
     chat_view.run_command("append", {"characters": welcome_text})
+    resume_anchor = max(0, chat_view.size() - 1) if show_resume_hint else None
 
     # Set input start position
     set_input_start(chat_view, chat_view.size())
 
     # Create and start the ChatSession
     session = ChatSession(window, chat_view, resolved_cwd, add_dirs=add_dirs, role=role)
+    if resume_anchor is not None and getattr(session, "available_agents", True):
+        session.startup_phantom.show(resume_anchor)
     chat_threads.register(window, chat_view, session)
     update_agent_model_status(window)
 
