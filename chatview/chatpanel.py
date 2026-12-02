@@ -7,6 +7,12 @@ from .utils import format_token_count
 
 LOG = logging.getLogger("TermMate")
 
+# Sublime PhantomSet keys
+PHANTOM_NOTICE_KEY = "chatview_notice"
+PHANTOM_STARTUP_KEY = "chatview_startup"
+PHANTOM_LOADING_KEY = "chatview_loading"
+PHANTOM_TOKEN_SUMMARY_KEY = "chatview_token_summary"
+
 
 class NoticePhantom:
     """Displays a notice without writing it to the buffer."""
@@ -14,7 +20,7 @@ class NoticePhantom:
     def __init__(self, view, input_start_provider):
         self.view = view
         self.input_start_provider = input_start_provider
-        self.phantom_set = sublime.PhantomSet(view, "chatview_notice")
+        self.phantom_set = sublime.PhantomSet(view, PHANTOM_NOTICE_KEY)
         self.message = None
 
     def show(self, message):
@@ -70,7 +76,7 @@ class StartupPhantom:
     def __init__(self, view, window):
         self.view = view
         self.window = window
-        self.phantom_set = sublime.PhantomSet(view, "chatview_startup")
+        self.phantom_set = sublime.PhantomSet(view, PHANTOM_STARTUP_KEY)
         self.anchor_point = None
 
     def show(self, anchor_point):
@@ -187,7 +193,7 @@ class LoadingAnimation:
     """
     def __init__(self, view):
         self.view = view
-        self.phantom_set = sublime.PhantomSet(view, "chatview_loading")
+        self.phantom_set = sublime.PhantomSet(view, PHANTOM_LOADING_KEY)
         self.is_loading = False
         self.loading_text = None
         self.frame_index = 0
@@ -389,7 +395,7 @@ class TokenSummaryPhantom:
     def __init__(self, view, input_start_provider):
         self.view = view
         self.input_start_provider = input_start_provider
-        self.phantom_set = sublime.PhantomSet(view, "chatview_token_summary")
+        self.phantom_set = sublime.PhantomSet(view, PHANTOM_TOKEN_SUMMARY_KEY)
         self.token_usage = None
 
     def show(self, token_usage=None):
