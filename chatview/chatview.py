@@ -3082,8 +3082,8 @@ class TermChatOutputAppendCommand(sublime_plugin.TextCommand):
         settings = sublime.load_settings(f"{PACKAGE_NAME}.sublime-settings")
         diff_folds = extract_diff_fold_ranges(
             text,
-            settings.get("diff_fold_limit", 200),
-            preview_lines=settings.get("diff_preview_lines", 5),
+            settings.get("diff_fold_limit", 30),
+            preview_lines=settings.get("diff_preview_lines", 10),
         )
         for start, end in diff_folds:
             if end > start:

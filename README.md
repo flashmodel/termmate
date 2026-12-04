@@ -350,7 +350,8 @@ These settings can be added or changed in `Preferences → Package Settings → 
 | `auto_preview_agent_message` | Automatically renders agent responses as formatted Markdown preview | `true` or `false`; default: `false` |
 | `show_preview_toolbar` | Shows a full `raw | preview` toolbar above each response instead of subtle icon toggles | `true` or `false`; default: `false` |
 | `table_style` | Controls how Markdown tables are rendered in the Chat | `"bordered"`, `"markdown"`, or `"html"`; default: `"html"` |
-| `diff_fold_limit` | Automatically folds a diff when it contains more than this many diff lines  | default: `200` (to show complete diff much as possible); set to `0` to keep all diffs expanded |
+| `diff_fold_limit` | Automatically folds a diff when it contains more than this many diff lines | default: `30`; set to `0` to keep all diffs expanded |
+| `diff_preview_lines` | Number of initial diff lines shown when a diff is folded | default: `10`; set to `0` to fold the entire diff block |
 | `dedicated_chat_pane` | Keeps the Chat tab in a dedicated pane so files opened elsewhere do not replace it. | `true` or `false`; default: `true` |
 | `show_status_indicator` | Whether to display model indicator `claude(sonnet)` in status bar | `true` or `false`; default: `true` |
 

@@ -2060,8 +2060,8 @@ class ResponsePhantomManager:
         settings = self._load_settings()
         ranges = extract_diff_fold_ranges(
             self.view.substr(region),
-            settings.get("diff_fold_limit", 200),
-            preview_lines=settings.get("diff_preview_lines", 5),
+            settings.get("diff_fold_limit", 30),
+            preview_lines=settings.get("diff_preview_lines", 10),
         )
         for start, end in ranges:
             if end > start:
