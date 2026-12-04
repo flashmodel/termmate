@@ -115,7 +115,7 @@ Run multiple independent agent sessions concurrently in Sublime Text tabs, each 
   - **Editor Context Menu**: Right-click in the editor → **TermMate** → **New Chat Thread**.
   - **Command Palette**: `TermMate: New Chat Thread` (prompts for an optional task title).
 
-**5. Markdown Preview for Agent Response**
+**5. Inline Markdown Preview**
 
 Render completed agent responses inline as formatted Markdown previews (headings, lists, tables, code blocks and links) while keeping the raw Markdown intact. By default, responses stay in raw Markdown and can be toggled on demand via the `◫` / `‹›` button on each response; set `auto_preview_agent_message` to `true` to render preview automatically.
 
@@ -358,7 +358,7 @@ These settings can be added or changed in `Preferences → Package Settings → 
 
 - **Selection as Context**: Select code before starting a chat to focus the agent's attention on specific logic.
 - **Iterative Refinement**: Use **Planning Mode** for large architectural changes to see the agent's proposed steps before they are applied.
-- **Preview Artifacts & Chat**: Use **[MarkdownPreviewOverlay](https://packagecontrol.io/packages/MarkdownPreviewOverlay)** to preview Markdown artifacts and chat messages in the active tab.
+- **Preview Markdown Artifacts**: Use **[MarkdownPreviewOverlay](https://packagecontrol.io/packages/MarkdownPreviewOverlay)** to preview Markdown artifacts and other `.md` files.
 - **Reviewing Changes with Sourcetree and Sublime Merge**: Use dedicated Git GUIs like [Sourcetree](https://www.sourcetreeapp.com/) or [Sublime Merge](https://www.sublimemerge.com/) to review file diffs after the agent makes edits. Instead of manually accepting or rejecting changes line by line, simply tell the agent what to adjust and let it refine the diff.
 
 ## Privacy & Data Handling
