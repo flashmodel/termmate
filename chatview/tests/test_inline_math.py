@@ -33,6 +33,9 @@ class TestInlineMath(unittest.TestCase):
         self.assertEqual(latex_to_unicode(r"x_{total}"), "xₜₒₜₐₗ")
         self.assertEqual(latex_to_unicode(r"x^{a + b}"), "x^(a + b)")
         self.assertEqual(latex_to_unicode(r"x_{bad}"), "x_(bad)")
+        self.assertEqual(latex_to_unicode(r"e^{-\frac{x^{2}}{2}}"), "e^(-x²/2)")
+        self.assertEqual(latex_to_unicode(r"x_{a_{i}}"), "x_(aᵢ)")
+        self.assertEqual(latex_to_unicode(r"2^{n_{0}}"), "2^(n₀)")
 
     def test_fractions_and_roots(self):
         self.assertEqual(latex_to_unicode(r"\frac{1}{2}"), "½")
@@ -41,7 +44,27 @@ class TestInlineMath(unittest.TestCase):
         self.assertEqual(latex_to_unicode(r"\frac{x + 1}{y - 1}"), "(x + 1)/(y - 1)")
         self.assertEqual(latex_to_unicode(r"\frac{x + y}{2}"), "(x + y)/2")
         self.assertEqual(latex_to_unicode(r"\frac{1}{x + y}"), "1/(x + y)")
+        self.assertEqual(
+            latex_to_unicode(r"s = \dfrac{-\ln(1 - d)}{N}"),
+            "s = (-ln(1 - d))/N",
+        )
+        self.assertEqual(latex_to_unicode(r"\tfrac{1}{2}"), "½")
+        self.assertEqual(latex_to_unicode(r"\cfrac{1}{1 + \cfrac{1}{x}}"), "1/(1 + 1/x)")
+        self.assertEqual(
+            latex_to_unicode(
+                r"\mathbb{E}[N_{\text{daily}}] = \frac{1}{\mathbb{E}[\tau]}"
+                r" = \left(\frac{\sigma}{s}\right)^2"
+                r" = \left(\frac{\text{vol}}{\text{spread}}\right)^2"
+            ),
+            "𝔼[N_(daily)] = 1/𝔼[τ] = (σ/s)² = (vol/spread)²",
+        )
+        self.assertEqual(latex_to_unicode(r"\frac{1}{\sqrt{2\pi}}"), "1/√(2π)")
+        self.assertEqual(latex_to_unicode(r"\frac{x^{2}}{y_{i}}"), "x²/yᵢ")
+        self.assertEqual(latex_to_unicode(r"\frac{\{a, b\}}{2}"), "({a, b})/2")
         self.assertEqual(latex_to_unicode(r"\sqrt{x^2 + 1}"), "√(x² + 1)")
+        self.assertEqual(latex_to_unicode(r"\sqrt{x^{2} + y^{2}}"), "√(x² + y²)")
+        self.assertEqual(latex_to_unicode(r"\sqrt{\mathbb{E}[X]}"), "√(𝔼[X])")
+        self.assertEqual(latex_to_unicode(r"\sqrt{\sqrt{x}}"), "√(√(x))")
         self.assertEqual(latex_to_unicode(r"\sqrt[3]{8}"), "³√(8)")
 
     def test_sets_and_logic(self):
@@ -69,6 +92,11 @@ class TestInlineMath(unittest.TestCase):
         self.assertEqual(latex_to_unicode(r"\hat{\theta}_0"), "θ̂₀")
         self.assertEqual(latex_to_unicode(r"\hat{y}_i"), "ŷᵢ")
         self.assertEqual(latex_to_unicode(r"\vec{w}^T"), "w⃗ᵀ")
+        self.assertEqual(latex_to_unicode(r"\mathbf{\hat{x}}"), "x̂")
+        self.assertEqual(latex_to_unicode(r"\mathbf{x_{i}}"), "xᵢ")
+        self.assertEqual(latex_to_unicode(r"\bar{\mathbb{E}}"), "𝔼̄")
+        self.assertEqual(latex_to_unicode(r"\ddots"), r"\ddots")
+        self.assertEqual(latex_to_unicode(r"\hat \foo"), r"\hat \foo")
 
     def test_script_and_calligraphy(self):
         self.assertEqual(latex_to_unicode(r"\mathcal{L}"), "ℒ")

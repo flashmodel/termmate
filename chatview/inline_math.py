@@ -148,102 +148,115 @@ def _format_frac_part(part):
     return part
 
 
-def latex_to_unicode(latex):
-    """Convert an inline LaTeX formula string into a readable Unicode equivalent."""
-    if not latex:
-        return ""
-    s = latex.strip()
+class LatexConverter:
+    """Convert inline LaTeX math strings into readable Unicode equivalents."""
 
-    # Escaped punctuation
-    s = s.replace(r'\%', '%').replace(r'\&', '&').replace(r'\$', '$').replace(r'\_', '_')
-    s = s.replace(r'\|', '∥')
-    s = s.replace(r'\{', '\uFFF0').replace(r'\}', '\uFFF1').replace(r'\,', ' ').replace(r'\;', ' ')
+    MAX_PASSES = 8
 
-    # Strip sizing delimiters \left and \right
-    s = re.sub(r'\\(left|right)\b', '', s)
+    def convert(self, latex):
+        """Convert an inline LaTeX formula string into Unicode."""
+        if not latex:
+            return ""
+        s = self._preprocess(latex.strip())
+        for _ in range(self.MAX_PASSES):
+            prev = s
+            s = self._step(s)
+            if s == prev:
+                break
+        return self._postprocess(s)
 
-    # Formatting macros: \text{...}, \mathbf{...}, \mathrm{...} (resolve nested from inside out)
-    for _ in range(5):
-        if not re.search(r'\\(text|mathrm|mathbf|mathit|textbf|textit|operatorname)\{', s):
-            break
-        s = re.sub(
+    def _preprocess(self, s):
+        s = s.replace(r'\%', '%').replace(r'\&', '&').replace(r'\$', '$').replace(r'\_', '_')
+        s = s.replace(r'\|', '∥')
+        s = (
+            s.replace(r'\{', '\uFFF0')
+            .replace(r'\}', '\uFFF1')
+            .replace(r'\,', ' ')
+            .replace(r'\;', ' ')
+        )
+        return re.sub(r'\\(left|right)\b', '', s)
+
+    def _step(self, s):
+        # Formatting macros: \text{...}, \mathbf{...}, \mathrm{...}
+        updated = re.sub(
             r'\\(text|mathrm|mathbf|mathit|textbf|textit|operatorname)\{([^{}]+)\}',
             r'\2',
             s
         )
-    s = re.sub(r' {2,}', ' ', s)
+        if updated != s:
+            s = re.sub(r' {2,}', ' ', updated)
 
-    # Combining accents: \hat{y}, \bar{x}, \vec{w}, \dot{x}, \ddot{x}, \tilde{x}
-    def _apply_accent(name, inner):
+        # Blackboard bold \mathbb{R} and Calligraphic \mathcal{L}
+        s = re.sub(
+            r'\\mathbb\{([A-Za-z])\}',
+            lambda m: BLACKBOARD_BOLD.get(m.group(1), m.group(1)),
+            s
+        )
+        s = re.sub(
+            r'\\mathcal\{([^{}]+)\}',
+            lambda m: ''.join(MATHCAL_MAP.get(c, c) for c in m.group(1)),
+            s
+        )
+        s = re.sub(
+            r'\\mathcal\s*([A-Za-z])',
+            lambda m: MATHCAL_MAP.get(m.group(1), m.group(1)),
+            s
+        )
+
+        # Function names and command symbols
+        s = re.sub(r'\\(log|ln|exp|sin|cos|tan|min|max|lim|det)(?![a-zA-Z])', r'\1', s)
+        s = _COMMAND_RE.sub(lambda m: COMMAND_MAP.get(m.group(1), m.group(0)), s)
+
+        # Combining accents: \hat{y}, \bar{x}, \vec{w}, \dot{x}, \ddot{x}, \tilde{x}
+        s = re.sub(
+            r'\\(hat|widehat|bar|tilde|widetilde|vec|dot|ddot)\{([^{}]+)\}',
+            lambda m: self._apply_accent(m.group(1), m.group(2)),
+            s
+        )
+        s = re.sub(
+            r'\\(hat|widehat|bar|tilde|widetilde|vec|dot|ddot)(?:\s+|(?![a-zA-Z]))([^\s{}\\])',
+            lambda m: self._apply_accent(m.group(1), m.group(2)),
+            s
+        )
+
+        # Fractions \frac, \dfrac, \tfrac, \cfrac
+        s = re.sub(r'\\[dtc]?frac\s*\{([^{}]+)\}\s*\{([^{}]+)\}', self._replace_frac, s)
+
+        # Square roots \sqrt[n]{x} and \sqrt{x}
+        s = re.sub(
+            r'\\sqrt\[([^{}]+)\]\{([^{}]+)\}',
+            lambda m: (
+                f"{''.join(SUPERSCRIPT_MAP.get(c, c) for c in m.group(1))}"
+                f"√({m.group(2).strip()})"
+            ),
+            s
+        )
+        s = re.sub(r'\\sqrt\{([^{}]+)\}', lambda m: f"√({m.group(1).strip()})", s)
+
+        # Superscripts and Subscripts
+        s = re.sub(r'\^\{([^{}]+)\}|\^([0-9a-zA-Z+-=])', self._replace_sup, s)
+        s = re.sub(r'_\{([^{}]+)\}|_([0-9a-zA-Z+-=])', self._replace_sub, s)
+        return s
+
+    def _postprocess(self, s):
+        s = re.sub(r'\{([^{}]+)\}', r'\1', s)
+        return s.replace('\uFFF0', '{').replace('\uFFF1', '}')
+
+    def _apply_accent(self, name, inner):
         accent = ACCENT_MAP.get(name, '')
-        rendered = latex_to_unicode(inner)
+        rendered = inner.strip()
         if not rendered or not accent:
             return rendered
         return f"{rendered}{accent}"
 
-    s = re.sub(
-        r'\\(hat|widehat|bar|tilde|widetilde|vec|dot|ddot)\{([^{}]+)\}',
-        lambda m: _apply_accent(m.group(1), m.group(2)),
-        s
-    )
-    s = re.sub(
-        r'\\(hat|widehat|bar|tilde|widetilde|vec|dot|ddot)\s*(\\[a-zA-Z]+|[a-zA-Z0-9])',
-        lambda m: _apply_accent(m.group(1), m.group(2)),
-        s
-    )
+    def _replace_frac(self, m):
+        num = m.group(1).strip()
+        den = m.group(2).strip()
+        if (num, den) in FRACTION_MAP:
+            return FRACTION_MAP[(num, den)]
+        return f"{_format_frac_part(num)}/{_format_frac_part(den)}"
 
-    # Script / Calligraphic \mathcal{L}
-    s = re.sub(
-        r'\\mathcal\{([^{}]+)\}',
-        lambda m: ''.join(MATHCAL_MAP.get(c, c) for c in m.group(1)),
-        s
-    )
-    s = re.sub(
-        r'\\mathcal\s*([A-Za-z])',
-        lambda m: MATHCAL_MAP.get(m.group(1), m.group(1)),
-        s
-    )
-
-    # Fractions \frac{num}{den} (resolve from innermost out)
-    for _ in range(5):
-        if r'\frac' not in s:
-            break
-
-        def replace_frac(m):
-            num = latex_to_unicode(m.group(1))
-            den = latex_to_unicode(m.group(2))
-            if (num, den) in FRACTION_MAP:
-                return FRACTION_MAP[(num, den)]
-            return f"{_format_frac_part(num)}/{_format_frac_part(den)}"
-
-        s = re.sub(r'\\frac\{([^{}]+)\}\{([^{}]+)\}', replace_frac, s)
-
-    # Square roots \sqrt[n]{x} and \sqrt{x}
-    s = re.sub(
-        r'\\sqrt\[([^{}]+)\]\{([^{}]+)\}',
-        lambda m: (
-            f"{''.join(SUPERSCRIPT_MAP.get(c, c) for c in m.group(1))}"
-            f"√({latex_to_unicode(m.group(2))})"
-        ),
-        s
-    )
-    s = re.sub(r'\\sqrt\{([^{}]+)\}', lambda m: f"√({latex_to_unicode(m.group(1))})", s)
-
-    # Blackboard bold \mathbb{R}
-    s = re.sub(
-        r'\\mathbb\{([A-Za-z])\}',
-        lambda m: BLACKBOARD_BOLD.get(m.group(1), m.group(1)),
-        s
-    )
-
-    # Function names like \log, \sin
-    s = re.sub(r'\\(log|ln|exp|sin|cos|tan|min|max|lim|det)(?![a-zA-Z])', r'\1', s)
-
-    # Command symbols with word boundaries
-    s = _COMMAND_RE.sub(lambda m: COMMAND_MAP.get(m.group(1), m.group(0)), s)
-
-    # Superscripts
-    def replace_sup(m):
+    def _replace_sup(self, m):
         content = m.group(1) or m.group(2)
         if all(c in SUPERSCRIPT_MAP for c in content):
             return ''.join(SUPERSCRIPT_MAP[c] for c in content)
@@ -251,10 +264,7 @@ def latex_to_unicode(latex):
             return f"^({content})"
         return f"^{content}"
 
-    s = re.sub(r'\^\{([^{}]+)\}|\^([0-9a-zA-Z+-=()])', replace_sup, s)
-
-    # Subscripts
-    def replace_sub(m):
+    def _replace_sub(self, m):
         content = m.group(1) or m.group(2)
         if all(c in SUBSCRIPT_MAP for c in content):
             return ''.join(SUBSCRIPT_MAP[c] for c in content)
@@ -262,13 +272,10 @@ def latex_to_unicode(latex):
             return f"_({content})"
         return f"_{content}"
 
-    s = re.sub(r'_\{([^{}]+)\}|_([0-9a-zA-Z+-=()])', replace_sub, s)
 
-    # Remove grouping braces and restore literal escaped braces
-    s = re.sub(r'\{([^{}]+)\}', r'\1', s)
-    s = s.replace('\uFFF0', '{').replace('\uFFF1', '}')
-
-    return s
+def latex_to_unicode(latex):
+    """Convert an inline LaTeX formula string into a readable Unicode equivalent."""
+    return LatexConverter().convert(latex)
 
 
 def render_inline_math(markdown_text):
