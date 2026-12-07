@@ -2701,15 +2701,9 @@ class ChatViewListener(sublime_plugin.EventListener):
         super().__init__()
         self._reverting_output = False
 
-    def on_load(self, view):
+    def _redirect_non_chat_view(self, view):
         window = view.window()
-        if not window:
-            return
-
-        # reconnect restored chat view
-        if view.settings().get(CHAT_VIEW_FLAG, False):
-            if view.id() not in chatview_sessions:
-                sublime.set_timeout(lambda: _reconnect_chat_view(view), 100)
+        if not window or not view.file_name() or is_chat_view(view):
             return
 
         # redirect non-chat views away from the primary chat group (split layout only)
@@ -2721,26 +2715,40 @@ class ChatViewListener(sublime_plugin.EventListener):
             return
 
         # Ignore widgets like the console or input panels
-        if view.settings().get('is_widget'):
+        if view.settings().get("is_widget"):
             return
 
-        group, _ = window.get_view_index(view)
-        if group == -1:
+        # index == -1 indicates a transient preview (e.g. Goto Anything / sidebar preview)
+        group, index = window.get_view_index(view)
+        if group == -1 or index == -1:
             return
 
         # Check if the Primary ChatView occupies this group, then redirect to any other group
-        for v in window.views_in_group(group):
-            if is_primary_chat_view(v):
-                for g in range(window.num_groups()):
-                    if g != group:
-                        window.set_view_index(view, g, 0)
-                        window.focus_view(view)
-                        break
-                break
+        if any(is_primary_chat_view(v) for v in window.views_in_group(group)):
+            for g in range(window.num_groups()):
+                if g != group:
+                    window.set_view_index(view, g, 0)
+                    window.focus_view(view)
+                    break
+
+    def on_load(self, view):
+        window = view.window()
+        if not window:
+            return
+
+        # reconnect restored chat view
+        if view.settings().get(CHAT_VIEW_FLAG, False):
+            if view.id() not in chatview_sessions:
+                sublime.set_timeout(lambda: _reconnect_chat_view(view), 100)
+            return
+
+        self._redirect_non_chat_view(view)
 
     def on_activated(self, view):
         if is_chat_view(view) and view.window():
             window_last_active_chat[view.window().id()] = view.id()
+        else:
+            self._redirect_non_chat_view(view)
         update_agent_model_status(view.window(), view)
         quick_popup_manager.on_view_activated(view)
 
