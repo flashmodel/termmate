@@ -1395,17 +1395,20 @@ def list_antigravity_sessions(cwd: Optional[str] = None) -> List[Dict[str, Any]]
                     mtime = float(timestamp_ms) / 1000.0 if timestamp_ms else 0.0
                     display = entry.get("display") or ""
                     cleaned = _clean_antigravity_prompt(display)
+                    is_slash = (
+                        entry.get("type") == "slash_command"
+                        or cleaned.startswith("/")
+                    )
 
                     if cid in sessions_by_id:
                         curr = sessions_by_id[cid]
                         if ws:
                             curr["workspaces"].add(ws)
-                        if not curr.get("summary") and cleaned and not cleaned.startswith("/"):
+                        if not curr.get("summary") and cleaned and not is_slash:
                             curr["summary"] = cleaned
                         if mtime > curr.get("mtime", 0.0):
                             curr["mtime"] = mtime
                     else:
-                        is_slash = cleaned.startswith("/")
                         ws_set = {ws} if ws else set()
                         sessions_by_id[cid] = {
                             "session_id": cid,
@@ -1462,6 +1465,8 @@ def list_antigravity_sessions(cwd: Optional[str] = None) -> List[Dict[str, Any]]
     norm_cwd = os.path.normcase(os.path.realpath(cwd)) if cwd else None
 
     for s in sessions_by_id.values():
+        if not s.get("summary") and s.get("steps", 0) <= 0:
+            continue
         ws_set = s.get("workspaces") or set()
         matched_ws = None
         if norm_cwd:
