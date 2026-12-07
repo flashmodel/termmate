@@ -178,13 +178,11 @@ class LatexConverter:
 
     def _step(self, s):
         # Formatting macros: \text{...}, \mathbf{...}, \mathrm{...}
-        updated = re.sub(
+        s = re.sub(
             r'\\(text|mathrm|mathbf|mathit|textbf|textit|operatorname)\{([^{}]+)\}',
-            r'\2',
+            self._replace_format_macro,
             s
         )
-        if updated != s:
-            s = re.sub(r' {2,}', ' ', updated)
 
         # Blackboard bold \mathbb{R} and Calligraphic \mathcal{L}
         s = re.sub(
@@ -241,6 +239,19 @@ class LatexConverter:
     def _postprocess(self, s):
         s = re.sub(r'\{([^{}]+)\}', r'\1', s)
         return s.replace('\uFFF0', '{').replace('\uFFF1', '}')
+
+    def _replace_format_macro(self, m):
+        s = m.string
+        inner = re.sub(r' {2,}', ' ', m.group(2))
+        before = s[:m.start()]
+        after = s[m.end():]
+        if before.endswith(' ') and inner.startswith(' '):
+            inner = inner.lstrip(' ')
+        if after.startswith(' ') and inner.endswith(' '):
+            inner = inner.rstrip(' ')
+        if re.match(r'[A-Za-z]', inner) and re.search(r'\\[a-zA-Z]+$', before):
+            inner = ' ' + inner
+        return inner
 
     def _apply_accent(self, name, inner):
         accent = ACCENT_MAP.get(name, '')
