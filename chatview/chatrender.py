@@ -1505,26 +1505,19 @@ class _ViewportScrollAnchor:
         self.view.set_viewport_position((vx, target_vy), False)
 
     def _scroll_bottom(self, reg, pre_screen_y):
-        top_y, bot_y = self._entry_layout_bounds(reg)
+        _, bot_y = self._entry_layout_bounds(reg)
         vx, _, _, vh = self._viewport_geometry()
         if vh <= 0:
             self.view.show(reg.end(), False)
             return
 
         line_h = self._line_height()
-        msg_h = max(0.0, bot_y - top_y)
-        top_pad = min(line_h, vh * 0.1)
         bottom_pad = min(line_h * 1.5, vh * 0.15)
         max_offset = max(line_h, vh - bottom_pad)
-        desired = max_offset
-        if pre_screen_y is not None and line_h <= pre_screen_y <= vh:
-            clamped_pre = min(max_offset, pre_screen_y)
-            if msg_h + top_pad <= clamped_pre:
-                desired = clamped_pre
-            elif msg_h + top_pad <= max_offset:
-                desired = msg_h + top_pad
-            elif clamped_pre >= vh * 0.6:
-                desired = clamped_pre
+        if pre_screen_y is not None and line_h <= pre_screen_y <= vh + line_h:
+            desired = pre_screen_y
+        else:
+            desired = max_offset
 
         target_vy = max(0.0, bot_y - desired)
         target_vy = self._clamp_scroll_past_end(target_vy, vh)
@@ -1968,7 +1961,7 @@ class ResponsePhantomManager:
                 gen = anchor_entry["generation"]
                 delay = 0 if target_raw else self._PREVIEW_SETTLE_DELAY_MS
                 sublime.set_timeout(
-                    lambda: self._finish_toggle(
+                    lambda: self._restore_scroll_anchor(
                         anchor_key, gen, is_top, pre_screen_y
                     ),
                     delay,
@@ -1993,35 +1986,52 @@ class ResponsePhantomManager:
         defer_fold = not entry["raw_mode"] and self._scroll_anchor.can_defer_fold(reg)
         if defer_fold:
             entry["pending_fold"] = True
-            delay = self._PREVIEW_SETTLE_DELAY_MS
-        else:
-            entry["pending_fold"] = False
-            self._apply_fold_state(reg, entry["raw_mode"])
-            delay = 0 if entry["raw_mode"] else self._PREVIEW_SETTLE_DELAY_MS
+            self._render_entry(entry, reg)
+            sublime.set_timeout(
+                lambda: self._apply_deferred_fold(key, gen, is_top, pre_screen_y),
+                self._PREVIEW_SETTLE_DELAY_MS,
+            )
+            return
 
+        entry["pending_fold"] = False
+        self._apply_fold_state(reg, entry["raw_mode"])
         self._render_entry(entry, reg)
+        delay = 0 if entry["raw_mode"] else self._PREVIEW_SETTLE_DELAY_MS
         sublime.set_timeout(
-            lambda: self._finish_toggle(key, gen, is_top, pre_screen_y),
+            lambda: self._restore_scroll_anchor(key, gen, is_top, pre_screen_y),
             delay,
         )
 
-    def _finish_toggle(self, key, gen, is_top, pre_screen_y):
-        """Complete deferred fold (if pending) and lock viewport anchor."""
+    def _resolve_toggle_region(self, key, gen):
+        """Return (entry, region) if view, entry, and generation are still current."""
         if not self._is_view_valid():
-            return
+            return None, None
         entry = self._entries.get(key)
         if entry is None or entry["generation"] != gen:
-            return
+            return None, None
         reg = self._entry_region(key)
         if reg is None:
+            return None, None
+        return entry, reg
+
+    def _apply_deferred_fold(self, key, gen, is_top, pre_screen_y):
+        """Complete deferred fold for raw->preview, then restore scroll next tick."""
+        entry, reg = self._resolve_toggle_region(key, gen)
+        if entry is None or not entry["pending_fold"]:
             return
+        entry["pending_fold"] = False
+        self.raw_view.clear(key)
+        self._apply_fold_state(reg, False)
+        sublime.set_timeout(
+            lambda: self._restore_scroll_anchor(key, gen, is_top, pre_screen_y),
+            0,
+        )
 
-        if entry["pending_fold"]:
-            entry["pending_fold"] = False
-            self.raw_view.clear(key)
-            self._apply_fold_state(reg, False)
-
-        self._scroll_anchor.restore(reg, is_top, pre_screen_y)
+    def _restore_scroll_anchor(self, key, gen, is_top, pre_screen_y):
+        """Lock viewport scroll position around the toggled response anchor."""
+        _, reg = self._resolve_toggle_region(key, gen)
+        if reg is not None:
+            self._scroll_anchor.restore(reg, is_top, pre_screen_y)
 
     def _on_navigate(self, href):
         if not href:

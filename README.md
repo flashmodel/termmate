@@ -325,14 +325,14 @@ To add the current file location or selected lines to **Chat with Agent**, confi
 ]
 ```
 
-To toggle Markdown preview/raw mode for the response in the viewport inside the chat view, configure `Cmd+Option+R`(Ctrl+Alt+R on windows); set `"scope": "all"` to toggle all responses at once:
+To toggle Markdown preview/raw mode for all responses inside the chat view, configure `Cmd+Option+R` (`Ctrl+Alt+R` on Windows/Linux); set `"scope": "auto"` to toggle only the single response in the current viewport:
 
 ```json
 [
     {
         "keys": ["primary+alt+r"],
         "command": "term_chat_toggle_preview",
-        "args": { "scope": "auto" },
+        "args": { "scope": "all" },
         "context":
         [
             { "key": "setting.chatview_chat", "operator": "equal", "operand": true }
