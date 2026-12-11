@@ -52,6 +52,11 @@
         "command": "term_chat_resume_session"
     },
     {
+        "caption": "TermMate: Resume Session in New Thread\tresume in a new tab",
+        "command": "term_chat_resume_session",
+        "args": {"new_thread": true}
+    },
+    {
         "caption": "TermMate: Plan Mode",
         "command": "term_chat_toggle_plan_mode"
     },

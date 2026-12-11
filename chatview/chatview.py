@@ -3492,9 +3492,13 @@ class TermChatResumeSessionCommand(sublime_plugin.WindowCommand):
     Shows a quick-panel listing past sessions for the current workspace and agent.
     Works whether or not a ChatView is already open: when none exists, opening
     the selected session creates one first.
+
+    With `new_thread=True` the selected session opens in a new Task Chat tab,
+    leaving the current conversation untouched.
     """
 
     _PREVIEW_LEN = 80
+    _THREAD_TITLE_LEN = 40
 
     def _get_cwd(self, session):
         if session is not None:
@@ -3529,7 +3533,43 @@ class TermChatResumeSessionCommand(sublime_plugin.WindowCommand):
             return list_antigravity_sessions(cwd)
         return list_sessions_for_cwd(cwd)
 
-    def run(self, view_id=None):
+    def _find_chat_view_for_session(self, session_id):
+        for view in self.window.views():
+            if is_chat_view(view) and view.settings().get(CHAT_SESSION_ID) == session_id:
+                return view
+        return None
+
+    def _resume_in_new_thread(self, chosen, agent, cwd):
+        """Open the chosen past session in a new Task Chat tab."""
+        chosen_id = chosen["session_id"]
+        open_view = self._find_chat_view_for_session(chosen_id)
+        if open_view is not None:
+            self.window.focus_view(open_view)
+            sublime.status_message("Session is already open in another chat")
+            return
+
+        summary = (chosen.get("summary") or "").strip()
+        title = summary.splitlines()[0][:self._THREAD_TITLE_LEN] if summary else ""
+        self.window.run_command("term_chat_new_thread", {"title": title, "cwd": cwd})
+
+        new_view = self.window.active_view()
+        new_session = chat_threads.sessions.get(new_view.id()) if new_view else None
+        if new_session is None:
+            LOG.warning("[resume] new chat thread not ready after term_chat_new_thread")
+            return
+
+        # Keep the agent the session was listed for, even if the window default differs.
+        new_session.chat_view.settings().set(CHAT_AGENT, agent)
+
+        def _resume_after_open():
+            new_session.chat_view.settings().set(CHAT_SESSION_ID, chosen_id)
+            new_session.has_sent_message = False
+            new_session.reload_agent(session_id_override=chosen_id, quiet=False)
+
+        sublime.set_timeout(_resume_after_open, 0)
+        sublime.status_message(f"Resuming session {chosen_id[:8]} in a new thread…")
+
+    def run(self, view_id=None, new_thread=False):
         import datetime
         session = chat_threads.get_active_or_primary_session(self.window, view_id=view_id)
         target_vid = session.chat_view.id() if session else None
@@ -3538,6 +3578,8 @@ class TermChatResumeSessionCommand(sublime_plugin.WindowCommand):
         settings = sublime.load_settings(f"{PACKAGE_NAME}.sublime-settings")
 
         placeholder = f"[{agent}] Resume previous session"
+        if new_thread:
+            placeholder += " in a new thread"
         sessions = self._load_sessions(agent, cwd, settings)
 
         if not sessions:
@@ -3563,6 +3605,9 @@ class TermChatResumeSessionCommand(sublime_plugin.WindowCommand):
                 return
             chosen = sessions[index]
             chosen_id = chosen["session_id"]
+            if new_thread:
+                self._resume_in_new_thread(chosen, agent, cwd)
+                return
             if chosen_id == current_session_id:
                 sublime.status_message("Already on that session")
                 return

@@ -166,6 +166,8 @@ To reset the current conversation history and start a completely fresh context, 
 
 Run **`TermMate: Resume Session`** from the command palette to continue a past conversation. A quick panel lists previous sessions for the current workspace, each showing a short summary and timestamp. Sessions are filtered by the current workspace folder, listing only conversations relevant to your active project. Select one and the agent picks up exactly where it left off.
 
+To keep your current conversation open, run **`TermMate: Resume Session in New Thread`** instead. The selected session opens in a new chat thread tab, and if it is already open in another tab, that tab is focused.
+
 **3. Rewind Conversation**
 
 Hover over any gutter dot or click the `↩` button that appears at the prompt line to rewind the conversation to that point. A confirmation panel lets you confirm or cancel before the rewind takes effect.
