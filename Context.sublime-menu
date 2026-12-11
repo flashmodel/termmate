@@ -25,6 +25,11 @@
                 "command": "term_chat_resume_session"
             },
             {
+                "caption": "Resume Session in New Thread…",
+                "command": "term_chat_resume_session",
+                "args": {"new_thread": true}
+            },
+            {
                 "caption": "Clear Session",
                 "command": "term_chat_clear_session"
             },
