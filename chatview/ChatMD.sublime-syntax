@@ -3,8 +3,10 @@
 # http://www.sublimetext.com/docs/syntax.html
 name: ChatMD
 hidden: true
+file_extensions: []
 scope: text.html.markdown.chatview
 version: 2
+extends: Packages/Markdown/Markdown.sublime-syntax
 
 contexts:
   main:
@@ -28,7 +30,7 @@ contexts:
     - include: agent_content
 
   user_prompt_content:
-    - include: scope:text.html.markdown#markdown
+    - include: markdown
 
   agent_content:
     - match: '^(⏺\s*(?:Read|Edit|Write|read|edit|write|fileChange|ViewFile|ReadFile|EditFile|WriteFile)\s+)(\S+.*)$'
@@ -55,7 +57,22 @@ contexts:
         1: punctuation.definition.raw.code-fence.begin.markdown
         2: constant.other.language-name.markdown
       push: diff_block
-    - include: scope:text.html.markdown#markdown
+    - include: markdown
+
+  bold:
+    - meta_prepend: true
+    - match: '{{bold_asterisk_begin}}'
+      scope: comment.punctuation.definition.bold.begin.markdown
+      push: bold-asterisk
+
+  bold-asterisk:
+    - meta_content_scope: markup.bold.markdown
+    - match: '{{wspace}}\*{2,}'
+    - match: \*\*
+      scope: comment.punctuation.definition.bold.end.markdown
+      pop: 1
+    - match: \b_(?=[^\s_])(?=[^*_]*\*\*)
+    - include: bold-common
 
   diff_block:
     - meta_scope: meta.code-fence.body.markdown-gfm markup.raw.code-fence.diff.markdown-gfm source.diff
