@@ -104,6 +104,15 @@ class TestInlineMath(unittest.TestCase):
         self.assertEqual(latex_to_unicode(r"\ddots"), r"\ddots")
         self.assertEqual(latex_to_unicode(r"\hat \foo"), r"\hat \foo")
 
+    def test_brace_annotations(self):
+        self.assertEqual(
+            latex_to_unicode(
+                r"\frac{dS_t}{S_t} = \underbrace{\mu \, dt}_{\text{Drift term}}"
+                r" + \underbrace{\sigma \, dW_t}_{\text{Diffusion term}}"
+            ),
+            "dSₜ/Sₜ = μ dt_(Drift term) + σ dWₜ_(Diffusion term)",
+        )
+
     def test_script_and_calligraphy(self):
         self.assertEqual(latex_to_unicode(r"\mathcal{L}"), "ℒ")
         self.assertEqual(latex_to_unicode(r"\mathcal L"), "ℒ")

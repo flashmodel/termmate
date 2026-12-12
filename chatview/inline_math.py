@@ -177,9 +177,9 @@ class LatexConverter:
         return re.sub(r'\\(left|right)\b', '', s)
 
     def _step(self, s):
-        # Formatting macros: \text{...}, \mathbf{...}, \mathrm{...}
+        # Formatting macros: \text{...}, \mathbf{...}, \mathrm{...}, \underbrace{...}
         s = re.sub(
-            r'\\(text|mathrm|mathbf|mathit|textbf|textit|operatorname)\{([^{}]+)\}',
+            r'\\(text|mathrm|mathbf|mathit|textbf|textit|operatorname|underbrace)\{([^{}]+)\}',
             self._replace_format_macro,
             s
         )
